@@ -192,6 +192,7 @@ export interface BotHubState {
     | 'ds-bot-accounts'
     | 'orca-accounts'
     | 'today-accounts'
+    | 'fo-accounts'
     | 'mcp-hub'
     | 'dispatch-mcp'
     | 'credential-vault'
@@ -261,6 +262,7 @@ export interface BotHubState {
       | 'ds-bot-accounts'
       | 'orca-accounts'
       | 'today-accounts'
+      | 'fo-accounts'
       | 'mcp-hub'
       | 'dispatch-mcp'
       | 'credential-vault'
@@ -833,7 +835,8 @@ export const useBotStore = create<BotHubState>()(
               : platformId === 'cue' ? bridge?.cue
               : platformId === 'ds-bot' ? bridge?.dsBot
               : platformId === 'orca' ? bridge?.orca
-              : platformId === 'today' ? bridge?.today : undefined
+              : platformId === 'today' ? bridge?.today
+              : platformId === 'fo' ? bridge?.fo : undefined
             await platformBridge?.clearAuth?.(accountId)
           } finally {
             if (platformId === 'grok') (adapter as { clearAuth?: (id: string) => void })?.clearAuth?.(accountId)
@@ -1189,7 +1192,7 @@ export const useBotStore = create<BotHubState>()(
     const attempt = attempts.begin(key)
     if (!attempt) return { ok: false, accepted: false, messageId }
     emitBotDelivery({ type: 'start', botId, phase: 'connecting' })
-    const abortController = bot.platformId === 'orca' || bot.platformId === 'today' ? new AbortController() : undefined
+    const abortController = bot.platformId === 'orca' || bot.platformId === 'today' || bot.platformId === 'fo' ? new AbortController() : undefined
     if (abortController) {
       let controllers = orcaDeliveryAborts.get(botId)
       if (!controllers) {
@@ -1270,7 +1273,9 @@ export const useBotStore = create<BotHubState>()(
         updateMessage(
           botId,
           messageId,
-          deliveryAfterError(accepted, 'other', bot.platformId === 'today' ? t('Today run stopped') : '已停止 Orca 运行')
+          bot.platformId === 'fo'
+            ? { delivery: 'no-reply', error: t('Stopped waiting. Fo may still be working in Wajo.') }
+            : deliveryAfterError(accepted, 'other', bot.platformId === 'today' ? t('Today run stopped') : '已停止 Orca 运行')
         )
       } else if (error instanceof AdapterError && error.code === 'no-reply') {
         updateMessage(botId, messageId, deliveryAfterError(accepted, 'no-reply', error.message || NO_REPLY_TEXT))
@@ -2337,7 +2342,7 @@ export const useBotStore = create<BotHubState>()(
       clearActiveTurnSessions(botId)
       get().finishReply(botId)
       setChatActionError(botId)
-      if (bot.platformId === 'orca' || bot.platformId === 'today') {
+      if (bot.platformId === 'orca' || bot.platformId === 'today' || bot.platformId === 'fo') {
         const controllers = orcaDeliveryAborts.get(botId)
         if (controllers) {
           orcaDeliveryAborts.delete(botId)
@@ -4104,6 +4109,7 @@ export const useBotStore = create<BotHubState>()(
         await bridge?.dsBot?.clearAuth?.('*').catch(() => undefined)
         await bridge?.orca?.clearAuth?.('*').catch(() => undefined)
         await bridge?.today?.clearAuth?.('*').catch(() => undefined)
+        await bridge?.fo?.clearAuth?.('*').catch(() => undefined)
         await bridge?.muse?.clearProxyPool?.().catch(() => undefined)
         await bridge?.dispatchMcp?.request({ op: 'purgeMiniApps' }).catch(() => undefined)
         await bridge?.vault?.clearAll?.().catch(() => undefined)

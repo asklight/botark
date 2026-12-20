@@ -247,8 +247,9 @@ Rather than wrapping web pages in generic tabs, BotArk speaks each platform's na
 | <img src="src/renderer/src/assets/platforms/orca.svg" width="18" height="18" align="absmiddle" /> **Orca** | **Local `orca` CLI** (no stored credentials) or a paired remote Orca host | 1 Orca host → synced Orca bots (rooms use dedicated per-room chats, never Home) | Home-chat history sync, stop-aware CLI runs, local & paired-host switching |
 | <img src="src/renderer/src/assets/platforms/qwen.svg" width="18" height="18" align="absmiddle" /> **Qwen (API Key)** | Alibaba **DashScope API Key** (China or International official endpoint, Keychain-encrypted) | 1 API key profile → 1 Qwen bot | `qwen-plus` / `qwen-max` / `qwen-turbo` picker, streamed chat, local SQLite multi-session history & PeerSync isolated dispatch |
 | <img src="src/renderer/src/assets/platforms/doubao.svg" width="18" height="18" align="absmiddle" /> **Doubao (API Key)** | **Volcengine Ark API Key** (Keychain-encrypted, official endpoint only) | 1 API key profile → 1 Doubao bot | Ark console-activated **Doubao Seed** model picker, streamed chat, local SQLite multi-session history & PeerSync isolated dispatch |
+| <img src="src/renderer/src/assets/platforms/fo.svg" width="18" height="18" align="absmiddle" /> **Fo** (`wajo.ai`) | Wajo API Key (`wak_…`, OG Fo plan or higher, vault-encrypted) via the official MCP server | 1 API key → 1 Fo bot (1:1 only) | Task chat with working-state polling, conversation continuity, key replacement & disconnect in Settings |
 
-<sub>Every platform except <b>Today</b> (1:1 only) can join <b>Multi-Agent Collaboration Rooms</b>. Protocol notes live in <a href="docs/README.md"><code>docs/</code></a>.</sub>
+<sub>Every platform except <b>Today</b> and <b>Fo</b> (1:1 only) can join <b>Multi-Agent Collaboration Rooms</b>. Protocol notes live in <a href="docs/README.md"><code>docs/</code></a>.</sub>
 
 ---
 
