@@ -3479,7 +3479,7 @@ export const KO: Record<string, string> = {
   "Wajo API key must start with wak_": "Wajo API 키는 wak_로 시작해야 해요",
   "Fo account not configured": "Fo 계정이 설정되지 않았어요",
   "Fo could not complete the task": "Fo가 작업을 완료하지 못했어요",
-  "Stopped waiting. Fo may still be working in Wajo.": "응답 대기를 중단했습니다. Fo는 Wajo에서 계속 작업 중일 수 있습니다.",
-  "Fo reported an MCP tool error": "Fo에서 MCP 도구 오류를 반환했습니다.",
+  "Stopped waiting. Fo may still be working in Wajo.": "응답 대기를 중지했어요. Fo는 Wajo에서 아직 작업 중일 수 있어요.",
+  "Fo reported an MCP tool error": "Fo에서 MCP 도구 오류를 반환했어요.",
   "Connect Fo": "Fo 연결",
 }
