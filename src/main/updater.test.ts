@@ -1,9 +1,14 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UPDATE_CHANNELS, type UpdateStatusEvent } from '@shared/ipc'
-import { UPDATE_PREFERENCES_FILE, UPDATE_WINDOW_CHANNELS, type UpdatePromptInfo } from '@shared/updatePrompt'
+import {
+  UPDATE_CHECK_PREFERENCES_FILE,
+  UPDATE_PREFERENCES_FILE,
+  UPDATE_WINDOW_CHANNELS,
+  type UpdatePromptInfo
+} from '@shared/updatePrompt'
 
 const mocks = await vi.hoisted(async () => {
   const { EventEmitter } = await import('node:events')
@@ -402,7 +407,14 @@ describe('updater', () => {
 
   it('validates the primary window sender on every primary update IPC handler', async () => {
     await loadUpdater()
-    const channels = [UPDATE_CHANNELS.check, UPDATE_CHANNELS.install, UPDATE_CHANNELS.version, UPDATE_CHANNELS.openPrompt]
+    const channels = [
+      UPDATE_CHANNELS.check,
+      UPDATE_CHANNELS.install,
+      UPDATE_CHANNELS.version,
+      UPDATE_CHANNELS.openPrompt,
+      UPDATE_CHANNELS.getAutoCheck,
+      UPDATE_CHANNELS.setAutoCheck
+    ]
     for (const channel of channels) {
       const handler = handlers.get(channel)!
       for (const bad of [
@@ -415,5 +427,202 @@ describe('updater', () => {
     }
     expect(await handlers.get(UPDATE_CHANNELS.version)!(mainEvent())).toBe('0.22.1')
     expect(sentEvents).toEqual([])
+  })
+
+  it('rejects non-boolean payloads on setAutoCheck', async () => {
+    await loadUpdater()
+    const handler = handlers.get(UPDATE_CHANNELS.setAutoCheck)!
+    for (const bad of ['false', 0, null, undefined, {}]) {
+      expect(() => handler(mainEvent(), bad)).toThrow('autoCheckForUpdates must be a boolean')
+    }
+    expect(await handlers.get(UPDATE_CHANNELS.getAutoCheck)!(mainEvent())).toEqual({ autoCheckForUpdates: true })
+  })
+
+  describe('automatic update check opt-out', () => {
+    const listenerCounts = () => ({
+      available: autoUpdaterMock.listenerCount('update-available'),
+      progress: autoUpdaterMock.listenerCount('download-progress'),
+      downloaded: autoUpdaterMock.listenerCount('update-downloaded'),
+      error: autoUpdaterMock.listenerCount('error')
+    })
+
+    it('defaults to enabled, schedules one startup timer, and transitions to one periodic timer', async () => {
+      vi.useFakeTimers()
+      await loadUpdater()
+      expect(await handlers.get(UPDATE_CHANNELS.getAutoCheck)!(mainEvent())).toEqual({ autoCheckForUpdates: true })
+      expect(vi.getTimerCount()).toBe(1)
+
+      autoUpdaterMock.checkForUpdates.mockResolvedValue({
+        isUpdateAvailable: false,
+        updateInfo: { version: '0.22.1' }
+      })
+      await vi.advanceTimersByTimeAsync(8_000)
+      expect(autoUpdaterMock.checkForUpdates).toHaveBeenCalledTimes(1)
+      expect(vi.getTimerCount()).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(4 * 60 * 60 * 1000)
+      expect(autoUpdaterMock.checkForUpdates).toHaveBeenCalledTimes(2)
+      expect(vi.getTimerCount()).toBe(1)
+    })
+
+    it('schedules zero timers and makes no background check when disabled before launch', async () => {
+      writeFileSync(
+        join(state.userDataDir, UPDATE_CHECK_PREFERENCES_FILE),
+        JSON.stringify({ version: 1, autoCheckForUpdates: false })
+      )
+      vi.useFakeTimers()
+      await loadUpdater()
+
+      expect(await handlers.get(UPDATE_CHANNELS.getAutoCheck)!(mainEvent())).toEqual({ autoCheckForUpdates: false })
+      expect(vi.getTimerCount()).toBe(0)
+
+      await vi.advanceTimersByTimeAsync(8 * 60 * 60 * 1000)
+      expect(autoUpdaterMock.checkForUpdates).not.toHaveBeenCalled()
+      expect(mocks.FakeBrowserWindow.popups).toHaveLength(0)
+      expect(sentEvents).toEqual([])
+    })
+
+    it('still runs manual "Check for updates" and shows the popup while disabled (native and GitHub fallback)', async () => {
+      writeFileSync(
+        join(state.userDataDir, UPDATE_CHECK_PREFERENCES_FILE),
+        JSON.stringify({ version: 1, autoCheckForUpdates: false })
+      )
+      vi.useFakeTimers()
+      await loadUpdater()
+
+      autoUpdaterMock.checkForUpdates.mockImplementationOnce(async () => {
+        autoUpdaterMock.emit('update-available', { version: '0.23.0', releaseNotes: 'notes' })
+        return { isUpdateAvailable: true, updateInfo: { version: '0.23.0' }, downloadPromise: Promise.resolve([]) }
+      })
+      await handlers.get(UPDATE_CHANNELS.check)!(mainEvent())
+      expect(autoUpdaterMock.checkForUpdates).toHaveBeenCalledTimes(1)
+      expect(autoUpdaterMock.autoDownload).toBe(true)
+      expect(mocks.FakeBrowserWindow.popups).toHaveLength(1)
+      expect(vi.getTimerCount()).toBe(0)
+
+      // GitHub API fallback path (e.g. .deb / unsigned build) also works manually while disabled.
+      mocks.FakeBrowserWindow.popups[0]!.close()
+      state.appImage = undefined
+      delete process.env['APPIMAGE']
+      globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
+        tag_name: 'v0.24.0',
+        prerelease: false,
+        draft: false,
+        body: 'Manual check release'
+      }), { status: 200 })) as unknown as typeof fetch
+
+      await handlers.get(UPDATE_CHANNELS.check)!(mainEvent())
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1)
+      expect(mocks.FakeBrowserWindow.popups).toHaveLength(2)
+      expect(sentEvents).toContainEqual(expect.objectContaining({ type: 'available', version: '0.24.0' }))
+    })
+
+    it('cancels pending timers when disabled and survives 10 rapid toggles without duplicate timers or leaked listeners', async () => {
+      vi.useFakeTimers()
+      await loadUpdater()
+      const baselineListeners = listenerCounts()
+      expect(baselineListeners).toEqual({ available: 1, progress: 1, downloaded: 1, error: 1 })
+      expect(vi.getTimerCount()).toBe(1)
+
+      autoUpdaterMock.checkForUpdates.mockResolvedValue({
+        isUpdateAvailable: false,
+        updateInfo: { version: '0.22.1' }
+      })
+
+      const setAuto = (enabled: boolean) => handlers.get(UPDATE_CHANNELS.setAutoCheck)!(mainEvent(), enabled)
+
+      // 10 rapid toggles starting from enabled (ends on enabled): at most one active timer, no extra listeners.
+      for (let i = 0; i < 10; i += 1) {
+        const next = i % 2 === 1
+        expect(setAuto(next)).toEqual({ autoCheckForUpdates: next })
+        expect(vi.getTimerCount()).toBeLessThanOrEqual(1)
+        expect(listenerCounts()).toEqual(baselineListeners)
+      }
+      expect(await handlers.get(UPDATE_CHANNELS.getAutoCheck)!(mainEvent())).toEqual({ autoCheckForUpdates: true })
+      expect(vi.getTimerCount()).toBe(1)
+      expect(JSON.parse(readFileSync(join(state.userDataDir, UPDATE_CHECK_PREFERENCES_FILE), 'utf8'))).toEqual({
+        version: 1,
+        autoCheckForUpdates: true
+      })
+
+      // Disabling cancels the pending startup check entirely.
+      expect(setAuto(false)).toEqual({ autoCheckForUpdates: false })
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(8 * 60 * 60 * 1000)
+      expect(autoUpdaterMock.checkForUpdates).not.toHaveBeenCalled()
+
+      // Re-enabling resumes periodic checking without an app restart.
+      expect(setAuto(true)).toEqual({ autoCheckForUpdates: true })
+      expect(vi.getTimerCount()).toBe(1)
+      await vi.advanceTimersByTimeAsync(8_000)
+      expect(autoUpdaterMock.checkForUpdates).toHaveBeenCalledTimes(1)
+      expect(vi.getTimerCount()).toBe(1)
+      await vi.advanceTimersByTimeAsync(4 * 60 * 60 * 1000)
+      expect(autoUpdaterMock.checkForUpdates).toHaveBeenCalledTimes(2)
+      expect(vi.getTimerCount()).toBe(1)
+      expect(listenerCounts()).toEqual(baselineListeners)
+
+      // Disabling again tears down the periodic timer too.
+      expect(setAuto(false)).toEqual({ autoCheckForUpdates: false })
+      expect(vi.getTimerCount()).toBe(0)
+      expect(listenerCounts()).toEqual(baselineListeners)
+    })
+
+    it('disabling mid-flight suppresses the background popup and auto-download from a native check', async () => {
+      vi.useFakeTimers()
+      await loadUpdater()
+      let resolveCheck!: (value: unknown) => void
+      autoUpdaterMock.checkForUpdates.mockImplementationOnce(
+        () => new Promise((resolve) => { resolveCheck = resolve })
+      )
+
+      await vi.advanceTimersByTimeAsync(8_000)
+      expect(autoUpdaterMock.checkForUpdates).toHaveBeenCalledTimes(1)
+      expect(autoUpdaterMock.autoDownload).toBe(true)
+
+      expect(handlers.get(UPDATE_CHANNELS.setAutoCheck)!(mainEvent(), false)).toEqual({ autoCheckForUpdates: false })
+      expect(autoUpdaterMock.autoDownload).toBe(false)
+      expect(vi.getTimerCount()).toBe(0)
+
+      autoUpdaterMock.emit('update-available', { version: '0.23.0', releaseNotes: 'notes' })
+      resolveCheck({ isUpdateAvailable: true, updateInfo: { version: '0.23.0' } })
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+
+      expect(mocks.FakeBrowserWindow.popups).toHaveLength(0)
+      expect(sentEvents).not.toContainEqual(expect.objectContaining({ type: 'available' }))
+    })
+
+    it('disabling mid-flight aborts the GitHub fallback check and prevents the popup even if a response arrives', async () => {
+      state.appImage = undefined
+      delete process.env['APPIMAGE']
+      vi.useFakeTimers()
+      await loadUpdater()
+
+      let capturedSignal: AbortSignal | undefined
+      let resolveFetch!: (res: Response) => void
+      globalThis.fetch = vi.fn((_url, init) => {
+        capturedSignal = init?.signal ?? undefined
+        return new Promise<Response>((resolve) => { resolveFetch = resolve })
+      }) as unknown as typeof fetch
+
+      await vi.advanceTimersByTimeAsync(8_000)
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1)
+      expect(capturedSignal?.aborted).toBe(false)
+
+      expect(handlers.get(UPDATE_CHANNELS.setAutoCheck)!(mainEvent(), false)).toEqual({ autoCheckForUpdates: false })
+      expect(capturedSignal?.aborted).toBe(true)
+
+      // Even if an already-buffered response resolves after disabling, no popup or banner appears.
+      resolveFetch(new Response(JSON.stringify({
+        tag_name: 'v0.25.0',
+        prerelease: false,
+        draft: false,
+        body: 'Should stay quiet'
+      }), { status: 200 }))
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+
+      expect(mocks.FakeBrowserWindow.popups).toHaveLength(0)
+      expect(sentEvents).toEqual([])
+    })
   })
 })
