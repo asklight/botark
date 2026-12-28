@@ -147,7 +147,8 @@ it('keeps a declined tool request and the failure local while continuing the Sla
   expect(send.mock.calls.map(([msg]) => msg.accountId)).toEqual(['grok-account', 'grok-account'])
   expect(run).toHaveBeenCalledWith(parent.id, 'search', { query: secret }, expect.stringContaining('Slack C1'), {
     botId: 'grok',
-    accountId: 'grok-account'
+    accountId: 'grok-account',
+    external: true
   })
   expect(request.mock.calls.map(([req]) => req)).toEqual([
     { op: 'received', id: event.id },

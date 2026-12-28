@@ -8,7 +8,10 @@ import { PEER_SYNC_CHANNELS, type PeerInbound, type PeerSyncStateView } from '@s
 import { nativeDisplayCopy } from '../nativeDisplayCopy'
 import { isPeerSyncError } from './errors'
 import { PeerSyncIdentity, safeStorageIdentityBox } from './identity'
+import { setPeerRoomProbe } from './peerRoomProbe'
 import { PeerSyncService } from './service'
+
+setPeerRoomProbe((roomId) => service?.hasRoom(roomId) === true)
 
 let registered = false
 let service: PeerSyncService | null = null
