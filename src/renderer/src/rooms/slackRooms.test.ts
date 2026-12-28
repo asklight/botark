@@ -155,3 +155,15 @@ it('keeps a declined tool request and the failure local while continuing the Sla
     { op: 'post', roomId: parent.id, channel: 'C1', thread: '1.0', text: '[Grok] [FINAL]\nReviewed with existing evidence' }
   ])
 })
+
+it('marks a room with a persisted Slack binding as external even while disconnected', () => {
+  vi.stubGlobal('sessionStorage', { setItem: vi.fn(), removeItem: vi.fn() })
+  useRooms.setState({ rooms: [{ ...parent }], externalAudiences: {}, slackDestinations: {} })
+  applySlackConnection(bridge, {
+    connected: false,
+    saved: true,
+    bindings: [{ roomId: parent.id, channel: 'C9' }]
+  })
+  expect(useRooms.getState().externalAudiences[parent.id]).toBe('Slack C9')
+  expect(useRooms.getState().slackDestinations[parent.id]).toBeUndefined()
+})

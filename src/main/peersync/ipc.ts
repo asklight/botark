@@ -8,10 +8,14 @@ import { PEER_SYNC_CHANNELS, type PeerInbound, type PeerSyncStateView } from '@s
 import { nativeDisplayCopy } from '../nativeDisplayCopy'
 import { isPeerSyncError } from './errors'
 import { PeerSyncIdentity, safeStorageIdentityBox } from './identity'
-import { setPeerRoomProbe } from './peerRoomProbe'
+import { hasPersistedPeerRoom, setPeerRoomProbe } from './peerRoomProbe'
 import { PeerSyncService } from './service'
 
-setPeerRoomProbe((roomId) => service?.hasRoom(roomId) === true)
+// When PeerSync has not started (or is disabled/stopped), fall back to the
+// persisted room store so a peer room never looks like a local room.
+setPeerRoomProbe((roomId) =>
+  service ? service.hasRoom(roomId) : hasPersistedPeerRoom(app.getPath('userData'), roomId)
+)
 
 let registered = false
 let service: PeerSyncService | null = null

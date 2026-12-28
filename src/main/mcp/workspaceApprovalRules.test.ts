@@ -97,6 +97,26 @@ describe('workspace approval rule helpers', () => {
       join(outside, 'new.csv')
     )
   })
+
+  it('fails closed on dangling file and directory symlinks instead of reconstructing a lexical path', async () => {
+    const secrets = join(base, 'secrets')
+    await mkdir(secrets, { recursive: true })
+    // (a) Dangling file symlink: docs/peek.md -> ../secrets/k.txt (k.txt absent).
+    await symlink(join(secrets, 'k.txt'), join(ws, 'docs', 'peek.md'))
+    await expect(realpathNearestExisting(join(ws, 'docs', 'peek.md'))).rejects.toMatchObject({ code: 'ENOENT' })
+    // (b) Dangling directory symlink: docs/out -> ../secrets/newsub (newsub absent).
+    await symlink(join(secrets, 'newsub'), join(ws, 'docs', 'out'), DIR_LINK)
+    await expect(realpathNearestExisting(join(ws, 'docs', 'out', 'pwn.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+
+    await store.create({ scopeId: SCOPE, workspaceRoot: ws, relativeDir: 'docs', ops: ['read', 'write'], persistence: 'session' })
+    for (const opGroup of ['read', 'write'] as const) {
+      expect(await store.match({ scopeId: SCOPE, workspaceRoot: ws, opGroup, rawPath: 'docs/peek.md' })).toBeUndefined()
+      expect(await store.match({ scopeId: SCOPE, workspaceRoot: ws, opGroup, rawPath: 'docs/out/pwn.txt' })).toBeUndefined()
+    }
+    // Once the symlink target exists it resolves outside docs/, so it still never matches.
+    await writeFile(join(secrets, 'k.txt'), 'SECRET')
+    expect(await store.match({ scopeId: SCOPE, workspaceRoot: ws, opGroup: 'read', rawPath: 'docs/peek.md' })).toBeUndefined()
+  })
 })
 
 describe('WorkspaceApprovalRuleStore matching', () => {
@@ -162,7 +182,7 @@ describe('WorkspaceApprovalRuleStore matching', () => {
       // Case-sensitive filesystem: a non-existent case variant is refused at creation (fail closed).
       await expect(
         store.create({ scopeId: SCOPE, workspaceRoot: ws, relativeDir: 'DOCS', ops: ['read'], persistence: 'session' })
-      ).rejects.toThrow(/existing folder/i)
+      ).rejects.toThrow(/已存在的目录/)
       await store.create({ scopeId: SCOPE, workspaceRoot: ws, relativeDir: 'docs', ops: ['read'], persistence: 'session' })
     }
 
@@ -220,7 +240,7 @@ describe('WorkspaceApprovalRuleStore matching', () => {
   })
 
   it('refuses to create rules for files, missing folders, or folders outside the workspace', async () => {
-    await expect(store.create({ scopeId: SCOPE, workspaceRoot: ws, relativeDir: 'docs/spec.md', ops: ['read'], persistence: 'session' })).rejects.toThrow(/folder/i)
+    await expect(store.create({ scopeId: SCOPE, workspaceRoot: ws, relativeDir: 'docs/spec.md', ops: ['read'], persistence: 'session' })).rejects.toThrow(/目录而不是文件/)
     await expect(store.create({ scopeId: SCOPE, workspaceRoot: ws, relativeDir: 'missing', ops: ['read'], persistence: 'session' })).rejects.toThrow()
     await expect(store.create({ scopeId: SCOPE, workspaceRoot: ws, relativeDir: '../outside', ops: ['read'], persistence: 'session' })).rejects.toThrow()
     await symlink(outside, join(ws, 'out-link'), DIR_LINK)

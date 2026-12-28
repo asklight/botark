@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { realpath, stat } from 'node:fs/promises'
+import { lstat, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type {
   WorkspaceApprovalAuditView,
@@ -75,17 +75,17 @@ export function isLexicallySafeRulePath(rawPath: string): boolean {
 
 /** Normalize a user-chosen rule directory to a canonical relative form; throws on escape attempts. */
 export function normalizeRuleRelativeDir(raw: string): string {
-  if (typeof raw !== 'string') throw new Error('Choose a folder inside the workspace')
-  if (raw.includes('\0')) throw new Error('Folder path contains an invalid character')
+  if (typeof raw !== 'string') throw new Error('请选择工作区内的目录')
+  if (raw.includes('\0')) throw new Error('目录路径包含无效字符')
   const slashed = raw.replace(/\\/g, '/').trim()
   if (!slashed || slashed === '.') return '.'
   if (slashed.startsWith('/') || /^[a-zA-Z]:/.test(slashed) || slashed.startsWith('~')) {
-    throw new Error('Choose a folder relative to the workspace')
+    throw new Error('请选择相对于工作区的目录')
   }
   const segments = slashed.split('/').filter((segment) => segment && segment !== '.')
-  if (segments.includes('..')) throw new Error('Folder must stay inside the workspace')
+  if (segments.includes('..')) throw new Error('目录必须位于工作区内')
   if (process.platform === 'win32' && segments.some((segment) => segment.includes(':'))) {
-    throw new Error('Folder path contains an invalid character')
+    throw new Error('目录路径包含无效字符')
   }
   return segments.length ? segments.join('/') : '.'
 }
@@ -108,6 +108,10 @@ export function isCanonicalWithin(root: string, target: string): boolean {
  * Canonical path for a target that may not exist yet (a new file for `write`).
  * Walks up to the nearest existing ancestor, canonicalizes it, and re-appends
  * the missing tail so a symlinked ancestor is always resolved.
+ *
+ * A dangling symlink (or a non-directory component) also reports `ENOENT` /
+ * `ENOTDIR` from `realpath`; `lstat` still sees the entry itself, so we fail
+ * closed instead of walking up to a lexical path inside the allowed folder.
  */
 export async function realpathNearestExisting(lexicalPath: string): Promise<string> {
   const trailing: string[] = []
@@ -119,6 +123,8 @@ export async function realpathNearestExisting(lexicalPath: string): Promise<stri
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
       if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error
+      const entry = await lstat(current).catch(() => undefined)
+      if (entry) throw error
       const parent = dirname(current)
       if (parent === current) throw error
       trailing.push(basename(current))
@@ -260,20 +266,20 @@ export class WorkspaceApprovalRuleStore {
     assertCurrent?: () => void
   ): Promise<WorkspaceApprovalRule> {
     const ops = sanitizeOps([...input.ops])
-    if (!ops) throw new Error('Select at least one operation')
+    if (!ops) throw new Error('请至少选择一种操作')
     if (input.persistence !== 'session' && input.persistence !== 'remembered') {
-      throw new Error('Unknown rule duration')
+      throw new Error('未知的规则生效时长')
     }
     const realRoot = await realpath(input.workspaceRoot)
-    if (realRoot !== input.workspaceRoot) throw new Error('Workspace folder is no longer available')
+    if (realRoot !== input.workspaceRoot) throw new Error('工作区目录已不可用')
     const normalized = normalizeRuleRelativeDir(input.relativeDir)
     const candidate = ruleDirAbsolute(realRoot, normalized)
     const realDir = await realpath(candidate).catch(() => {
-      throw new Error('Choose an existing folder inside the workspace')
+      throw new Error('请选择工作区内已存在的目录')
     })
-    if (!isCanonicalWithin(realRoot, realDir)) throw new Error('Folder must stay inside the workspace')
+    if (!isCanonicalWithin(realRoot, realDir)) throw new Error('目录必须位于工作区内')
     const info = await stat(realDir)
-    if (!info.isDirectory()) throw new Error('Choose a folder, not a file')
+    if (!info.isDirectory()) throw new Error('请选择目录而不是文件')
     const canonicalRel = relative(realRoot, realDir).split(sep).join('/') || '.'
     // Re-check the caller's binding synchronously right before committing.
     assertCurrent?.()

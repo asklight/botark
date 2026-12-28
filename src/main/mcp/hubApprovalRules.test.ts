@@ -49,7 +49,10 @@ import { getMcpRegistryPath } from './mcpStore'
 import { WORKSPACE_RULES_FILE } from './workspaceApprovalRules'
 import { setProjectStoreForTests } from '../projects/projectIpc'
 import { ProjectStore } from '../projects/projectStore'
-import { setPeerRoomProbe } from '../peersync/peerRoomProbe'
+import { hasPersistedPeerRoom, setPeerRoomProbe } from '../peersync/peerRoomProbe'
+import { notifySlackRoomBound, setSlackRoomProbe } from '../slack/slackRoomProbe'
+// Importing `slackIpc` registers the real persisted Slack-room probe backed by `slack-rooms.json`.
+import '../slack/slackIpc'
 
 const sender = { mainFrame: { id: 1 }, send: mocks.send }
 let base: string
@@ -58,6 +61,7 @@ let outside: string
 let store: ProjectStore
 
 const rulesFile = () => join(dirname(getMcpRegistryPath()), WORKSPACE_RULES_FILE)
+const slackRoomsFile = () => join(mocks.userDataDir, 'slack-rooms.json')
 
 function invokeWith(event: unknown, scope: string, req: WorkspaceRequest | { op: 'dispose' }): Promise<WorkspaceView> {
   return mocks.handlers.get(WORKSPACE_CHANNEL)!(event, scope, req) as Promise<WorkspaceView>
@@ -120,7 +124,6 @@ afterEach(async () => {
   setPeerRoomProbe(() => false)
   await rm(base, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }).catch(() => undefined)
 })
-
 describe('room workspace auto-approval rules', () => {
   it('defaults to per-request prompts with explicit per-file remember labels and a rule entry', async () => {
     expect(await runTool('room', 'read', { path: 'docs/a.md' })).toBe('A')
@@ -319,7 +322,7 @@ describe('room workspace auto-approval rules', () => {
     // 1. Explicit external caller (Slack-mirrored turn): rules cannot be created or used.
     await expect(
       request('room', { op: 'setApprovalRule', relativeDir: 'docs', ops: ['read'], persistence: 'session', external: true })
-    ).rejects.toThrow(/local collaboration rooms/i)
+    ).rejects.toThrow(/本地协作群/)
     await request('room', { op: 'setApprovalRule', relativeDir: 'docs', ops: ['read'], persistence: 'session' })
     mocks.confirm.mockClear()
     expect(await runTool('room', 'read', { path: 'docs/a.md' }, { external: true })).toBe('A')
@@ -331,7 +334,7 @@ describe('room workspace auto-approval rules', () => {
     await request('slack_room', { op: 'bind', directory: root })
     await expect(
       request('slack_room', { op: 'setApprovalRule', relativeDir: 'docs', ops: ['read'], persistence: 'session' })
-    ).rejects.toThrow(/local collaboration rooms/i)
+    ).rejects.toThrow(/本地协作群/)
     expect((await request('slack_room', { op: 'status' })).approvalRulesAvailable).toBe(false)
     mocks.confirm.mockClear()
     await runTool('slack_room', 'read', { path: 'docs/a.md' })
@@ -342,7 +345,7 @@ describe('room workspace auto-approval rules', () => {
     await request('peer_room_1', { op: 'bind', directory: root })
     await expect(
       request('peer_room_1', { op: 'setApprovalRule', relativeDir: 'docs', ops: ['read'], persistence: 'session' })
-    ).rejects.toThrow(/local collaboration rooms/i)
+    ).rejects.toThrow(/本地协作群/)
     expect((await request('peer_room_1', { op: 'status' })).approvalRulesAvailable).toBe(false)
     setPeerRoomProbe(() => false)
 
@@ -350,7 +353,7 @@ describe('room workspace auto-approval rules', () => {
     await request('bot_1:acc_1', { op: 'bind', directory: root })
     await expect(
       request('bot_1:acc_1', { op: 'setApprovalRule', relativeDir: 'docs', ops: ['read'], persistence: 'session' })
-    ).rejects.toThrow(/local collaboration rooms/i)
+    ).rejects.toThrow(/本地协作群/)
     expect((await request('bot_1:acc_1', { op: 'status' })).approvalRulesAvailable).toBe(false)
     expect((await request('__global__', { op: 'status' })).approvalRulesAvailable).toBe(false)
   })
@@ -435,6 +438,133 @@ describe('room workspace auto-approval rules', () => {
     // Primary-window validation passes, then unknown prompt ids are refused.
     await expect(
       respondPrompt({ sender, senderFrame: sender.mainFrame }, { promptId: 'missing', decision: 'cancel' })
-    ).rejects.toThrow(/no longer pending/i)
+    ).rejects.toThrow(/已失效/)
+  })
+
+  it('keeps a Slack-bound room external across a restart using persisted slack-rooms.json', async () => {
+    // Bind a workspace and persist a remembered root read+write rule while the room still looks local.
+    await request('room_slack', { op: 'bind', directory: root })
+    mocks.confirm.mockResolvedValue({ response: 1 })
+    const created = await request('room_slack', {
+      op: 'setApprovalRule',
+      relativeDir: '.',
+      ops: ['read', 'write'],
+      persistence: 'remembered'
+    })
+    expect(created.approvalRules).toHaveLength(1)
+    mocks.confirm.mockClear()
+    expect(await runTool('room_slack', 'read', { path: 'docs/a.md' })).toBe('A')
+    expect(mocks.confirm).not.toHaveBeenCalled()
+
+    // The room is bound to Slack on disk, then the app restarts (in-memory state is lost).
+    await writeFile(
+      slackRoomsFile(),
+      JSON.stringify({ teamId: 'T1', bindings: [{ roomId: 'room_slack', channel: 'C1', bindingGeneration: 1 }] }),
+      { mode: 0o600 }
+    )
+    await stopWorkspaces()
+
+    // No caller hint and no project brief: persisted slack-rooms.json alone must keep it external.
+    const status = await request('room_slack', { op: 'status' })
+    expect(status.approvalRulesAvailable).toBe(false)
+    expect(status.approvalRules).toEqual([])
+    await expect(
+      request('room_slack', { op: 'setApprovalRule', relativeDir: 'docs', ops: ['read'], persistence: 'session' })
+    ).rejects.toThrow(/本地协作群/)
+
+    mocks.confirm.mockClear()
+    mocks.confirm.mockResolvedValueOnce({ response: 0 })
+    await expect(runTool('room_slack', 'read', { path: 'docs/a.md' })).rejects.toThrow(MCP_USER_CANCELED_MESSAGE)
+    expect(mocks.confirm).toHaveBeenCalledTimes(1)
+    expect(mocks.confirm.mock.lastCall?.[1].buttons).not.toContain('Set rule for this directory…')
+
+    mocks.confirm.mockResolvedValueOnce({ response: 0 })
+    await expect(runTool('room_slack', 'write', { path: 'results/out.csv', text: 'x' })).rejects.toThrow(
+      MCP_USER_CANCELED_MESSAGE
+    )
+    expect(mocks.confirm).toHaveBeenCalledTimes(2)
+    expect(existsSync(join(root, 'results', 'out.csv'))).toBe(false)
+
+    // Slack thread-fork scopes under a bound parent are external too.
+    expect((await request('room_slack/slack/C1/1.0', { op: 'status' })).approvalRulesAvailable).toBe(false)
+  })
+
+  it('revokes existing approvals and rules as soon as a room is bound to Slack', async () => {
+    await request('room', { op: 'setApprovalRule', relativeDir: 'docs', ops: ['read'], persistence: 'remembered' })
+    expect((await request('room', { op: 'status' })).approvalRules).toHaveLength(1)
+
+    notifySlackRoomBound('room')
+    expect((await request('room', { op: 'status' })).approvalRules).toEqual([])
+    expect((await readRulesDisk())?.rules).toEqual([])
+    mocks.confirm.mockClear()
+    expect(await runTool('room', 'read', { path: 'docs/a.md' })).toBe('A')
+    expect(mocks.confirm).toHaveBeenCalledTimes(1)
+  })
+
+  it('excludes persisted PeerSync rooms even when the PeerSync service is not running, and fails closed on probe errors', async () => {
+    const peerRoomId = 'peer_room_persisted_1'
+    await mkdir(join(mocks.userDataDir, 'peer-sync', 'rooms'), { recursive: true })
+    await writeFile(join(mocks.userDataDir, 'peer-sync', 'rooms', `${peerRoomId}.json`), '{}', { mode: 0o600 })
+
+    // Same lookup `peersync/ipc` registers when `service === null`.
+    const restorePeer = setPeerRoomProbe((id) => hasPersistedPeerRoom(mocks.userDataDir, id))
+    try {
+      expect(hasPersistedPeerRoom(mocks.userDataDir, peerRoomId)).toBe(true)
+      expect(hasPersistedPeerRoom(mocks.userDataDir, 'local_room_1')).toBe(false)
+      await request(peerRoomId, { op: 'bind', directory: root })
+      expect((await request(peerRoomId, { op: 'status' })).approvalRulesAvailable).toBe(false)
+      await expect(
+        request(peerRoomId, { op: 'setApprovalRule', relativeDir: 'docs', ops: ['read'], persistence: 'session' })
+      ).rejects.toThrow(/本地协作群/)
+
+      // Probe errors fail closed (treated as external) for both PeerSync and Slack.
+      const restoreThrowing = setPeerRoomProbe(() => {
+        throw new Error('peer store unreadable')
+      })
+      try {
+        expect((await request('room', { op: 'status' })).approvalRulesAvailable).toBe(false)
+        await expect(
+          request('room', { op: 'setApprovalRule', relativeDir: 'docs', ops: ['read'], persistence: 'session' })
+        ).rejects.toThrow(/本地协作群/)
+      } finally {
+        restoreThrowing()
+      }
+    } finally {
+      restorePeer()
+    }
+
+    const restoreSlack = setSlackRoomProbe(() => {
+      throw new Error('slack prefs unreadable')
+    })
+    try {
+      expect((await request('room', { op: 'status' })).approvalRulesAvailable).toBe(false)
+      await expect(
+        request('room', { op: 'setApprovalRule', relativeDir: 'docs', ops: ['read'], persistence: 'session' })
+      ).rejects.toThrow(/本地协作群/)
+    } finally {
+      restoreSlack()
+    }
+  })
+
+  it('invalidates remembered rules when the same path is rebound after being deleted and recreated', async () => {
+    await request('room', { op: 'setApprovalRule', relativeDir: 'docs', ops: ['read'], persistence: 'remembered' })
+    mocks.confirm.mockClear()
+    expect(await runTool('room', 'read', { path: 'docs/a.md' })).toBe('A')
+    expect(mocks.confirm).not.toHaveBeenCalled()
+
+    // Re-binding the untouched folder keeps consent.
+    await request('room', { op: 'bind', directory: root })
+    expect((await request('room', { op: 'status' })).approvalRules).toHaveLength(1)
+
+    // Delete and recreate the exact same path: a different directory now lives there.
+    await rm(root, { recursive: true, force: true })
+    await mkdir(join(root, 'docs'), { recursive: true })
+    await writeFile(join(root, 'docs', 'a.md'), 'RECREATED')
+    const rebound = await request('room', { op: 'bind', directory: root })
+    expect(rebound.approvalRules).toEqual([])
+    expect((await readRulesDisk())?.rules).toEqual([])
+    mocks.confirm.mockClear()
+    expect(await runTool('room', 'read', { path: 'docs/a.md' })).toBe('RECREATED')
+    expect(mocks.confirm).toHaveBeenCalledTimes(1)
   })
 })

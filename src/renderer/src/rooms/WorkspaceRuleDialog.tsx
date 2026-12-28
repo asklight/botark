@@ -279,7 +279,7 @@ export function WorkspaceRulePromptHost() {
       }, 250)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
-      if (/no longer pending/i.test(message)) {
+      if (/规则设置请求已失效|no longer pending/i.test(message)) {
         finish()
         return
       }

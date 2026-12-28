@@ -77,6 +77,7 @@ import {
   type WorkspaceApprovalRule
 } from './workspaceApprovalRules'
 import { isKnownPeerRoom } from '../peersync/peerRoomProbe'
+import { isKnownSlackRoom, onSlackRoomBound } from '../slack/slackRoomProbe'
 import { getProjectStore } from '../projects/projectIpc'
 import { setProjectToolReachProbe } from '../projects/projectReach'
 import {
@@ -103,8 +104,13 @@ function hermesProjectFor(scopeId: string): Project | undefined {
 
 setProjectToolReachProbe((scope) => Boolean(scopes.get(scope)?.endpoint?.configPath))
 
-/** Whether the room behind a scope is known to mirror to an outside audience (e.g. Slack); never throws. */
+/**
+ * Whether the room behind a scope mirrors to an outside audience: either a
+ * persisted Slack binding (`slack-rooms.json`, survives restarts) or a room the
+ * renderer last reported as external. Never throws.
+ */
 function knownExternalRoom(scopeId: string): boolean {
+  if (isKnownSlackRoom(scopeId)) return true
   try {
     return getProjectStore().isExternalScope(scopeId)
   } catch {
@@ -226,6 +232,8 @@ interface External {
 
 interface Binding {
   root?: string
+  /** `dev:ino:birthtimeMs` of the bound folder, so a deleted-and-recreated path is a new binding. */
+  rootIdentity?: string
   trusted: boolean
   revision: number
   servers: Map<string, External>
@@ -758,6 +766,9 @@ function invalidateScopeApprovals(scopeId: string): void {
   cancelRulePrompts(scopeId)
 }
 
+// Binding a room to Slack revokes every remembered approval and directory rule it held.
+onSlackRoomBound((roomId) => invalidateScopeApprovals(roomId))
+
 function clearAllApprovals(): void {
   const set = loadToolApprovals()
   if (set.size) {
@@ -835,20 +846,20 @@ async function createApprovalRule(
   }
 ): Promise<WorkspaceApprovalRule> {
   if (!approvalRulesEligible(scopeId, input.external === true)) {
-    throw new Error('Auto-approval rules are only available in local collaboration rooms')
+    throw new Error('自动审批规则仅适用于本地协作群')
   }
   const binding = scopes.get(scopeId)
-  if (!binding?.root) throw new Error('Bind a workspace folder first')
+  if (!binding?.root) throw new Error('请先绑定工作区目录')
   const workspaceRoot = binding.root
   const ops = Array.from(new Set(input.ops))
   if (!ops.length || !ops.every((op) => op === 'read' || op === 'write')) {
-    throw new Error('Select at least one operation')
+    throw new Error('请至少选择一种操作')
   }
   if (input.persistence !== 'session' && input.persistence !== 'remembered') {
-    throw new Error('Unknown rule duration')
+    throw new Error('未知的规则生效时长')
   }
   if (typeof input.relativeDir !== 'string' || input.relativeDir.length > 1024) {
-    throw new Error('Choose a folder inside the workspace')
+    throw new Error('请选择工作区内的目录')
   }
   if (ops.includes('write')) {
     const displayDir = input.relativeDir.trim() || '.'
@@ -1980,7 +1991,8 @@ async function bindDirectory(
   scopeId: string,
   win: BrowserWindow,
   requestedDir?: string,
-  optimizedAtMs?: number
+  optimizedAtMs?: number,
+  explicitBind = false
 ): Promise<{ canceled: boolean; binding: Binding }> {
   const assertCurrent = captureScope(scopeId)
   let rawDir = requestedDir?.trim()
@@ -2000,6 +2012,7 @@ async function bindDirectory(
   if (!info.isDirectory()) {
     throw new Error(`所选路径不是有效目录：${rawDir}`)
   }
+  const rootIdentity = `${info.dev}:${info.ino}:${Math.trunc(info.birthtimeMs || 0)}`
 
   const { binding, restarting, stopped, revision, rootChanged } = await withStateLock(async () => {
     assertCurrent()
@@ -2007,11 +2020,17 @@ async function bindDirectory(
     await saveScopeDirectory({ scopeId, directory: realRoot, optimizedAtMs })
     assertCurrent()
     const changing = binding.root !== realRoot
-    const rootChanged = Boolean(binding.root && changing)
-    if (changing) invalidateScopeApprovals(scopeId)
+    // Re-binding the same path after it was deleted and recreated is a new folder.
+    // On an explicit bind an unknown prior identity (e.g. rehydrated after restart) also resets consent.
+    const replaced = !changing && Boolean(binding.root) && (explicitBind
+      ? binding.rootIdentity !== rootIdentity
+      : binding.rootIdentity !== undefined && binding.rootIdentity !== rootIdentity)
+    const rootChanged = Boolean(binding.root && (changing || replaced))
+    if (changing || replaced) invalidateScopeApprovals(scopeId)
     const restarting = changing ? scopedRestarts(binding) : []
     const stopped = changing ? disposeBinding(binding) : Promise.resolve()
     binding.root = realRoot
+    binding.rootIdentity = rootIdentity
     binding.trusted = true
     if (changing) binding.lastReport = undefined
     return { binding, restarting, stopped, revision: binding.revision, rootChanged }
@@ -2203,7 +2222,7 @@ export function registerWorkspaceIpc(owner: () => BrowserWindow | null) {
       return view(scopeId, scopes.get(scopeId))
     }
     if (request.op === 'revokeApprovalRule') {
-      if (typeof request.ruleId !== 'string' || !request.ruleId) throw new Error('Unknown approval rule')
+      if (typeof request.ruleId !== 'string' || !request.ruleId) throw new Error('未知的自动审批规则')
       approvalRules.revoke(scopeId, request.ruleId)
       return view(scopeId, scopes.get(scopeId))
     }
@@ -2221,7 +2240,7 @@ export function registerWorkspaceIpc(owner: () => BrowserWindow | null) {
       }
 
       case 'bind': {
-        const res = await bindDirectory(scopeId, win, request.directory)
+        const res = await bindDirectory(scopeId, win, request.directory, undefined, true)
         if (res.canceled) {
           return view(scopeId, scopes.get(scopeId), { canceled: true })
         }
@@ -2251,6 +2270,7 @@ export function registerWorkspaceIpc(owner: () => BrowserWindow | null) {
             const restarting = scopedRestarts(binding)
             const stopped = disposeBinding(binding)
             binding.root = undefined
+            binding.rootIdentity = undefined
             binding.trusted = false
             binding.lastReport = undefined
             return { restarting, stopped, revision: binding.revision }
@@ -2612,12 +2632,12 @@ export function registerWorkspaceIpc(owner: () => BrowserWindow | null) {
   // Registered after WORKSPACE_CHANNEL; answers a pending "Set rule for this directory…" prompt.
   ipcMain.handle(WORKSPACE_RULE_PROMPT_RESPOND_CHANNEL, async (event, raw: unknown) => {
     assertPrimaryWindow(event)
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid rule prompt response')
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('无效的规则设置响应')
     const response = raw as Record<string, unknown>
     const promptId = response['promptId']
-    if (typeof promptId !== 'string' || !promptId) throw new Error('Invalid rule prompt response')
+    if (typeof promptId !== 'string' || !promptId) throw new Error('无效的规则设置响应')
     const pending = pendingRulePrompts.get(promptId)
-    if (!pending) throw new Error('Rule prompt is no longer pending')
+    if (!pending) throw new Error('规则设置请求已失效')
 
     let validated: WorkspaceRulePromptResponse
     if (response['decision'] === 'cancel') {
@@ -2630,14 +2650,14 @@ export function registerWorkspaceIpc(owner: () => BrowserWindow | null) {
         : []
       const persistence = response['persistence']
       if (typeof relativeDir !== 'string' || relativeDir.length > 1024 || !ops.length) {
-        throw new Error('Invalid rule prompt response')
+        throw new Error('无效的规则设置响应')
       }
       if (persistence !== 'session' && persistence !== 'remembered') {
-        throw new Error('Invalid rule prompt response')
+        throw new Error('无效的规则设置响应')
       }
       validated = { promptId, decision: 'save', relativeDir, ops, persistence }
     } else {
-      throw new Error('Invalid rule prompt response')
+      throw new Error('无效的规则设置响应')
     }
 
     clearTimeout(pending.timer)
