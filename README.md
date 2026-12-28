@@ -109,7 +109,7 @@ Every surface in BotArk is custom-crafted around a quiet, sculptural **Sand** ae
     </td>
     <td width="33%" valign="top">
       <h4>🖥️ Tray Residence &amp; Launch at Login</h4>
-      Keep <b>Dispatch MCP</b>, <b>Schedules</b>, <b>Mobile Sync</b>, and <b>PeerSync</b> alive when the window closes by minimizing to the macOS menu bar or Windows tray — complete with live service status, pending <b>Decision Inbox</b> count, and opt-in launch at login.
+      Keep <b>Dispatch MCP</b>, <b>Schedules</b>, <b>Mobile Sync</b>, and <b>PeerSync</b> alive when the window closes by minimizing to the macOS menu bar, Windows tray, or Linux tray — complete with live service status, pending <b>Decision Inbox</b> count, and opt-in launch at login on macOS &amp; Windows.
     </td>
     <td width="34%" valign="top">
       <h4>🪄 Calm Chrome, Your Way</h4>
@@ -154,7 +154,7 @@ Put your sharpest agents in the same room — let **Grok** review architecture, 
   <tr>
     <td width="33%" valign="top">
       <h4>🌿 Branch, Schedule &amp; Queue</h4>
-      <b>Branch from any message</b> into a fresh room with a jump-to-parent banner and one-click <b>Send conclusion to parent</b>. Schedule one-shot, interval, daily, or <code>cron</code> prompts (timezone/DST-aware) to any bot or room, and queue follow-ups in the <b>Outbox</b> (<code>⌘Enter</code>) whenever a bot is busy or offline.
+      <b>Branch from any message</b> into a fresh room with a jump-to-parent banner and one-click <b>Send conclusion to parent</b>. Schedule one-shot, interval, daily, or <code>cron</code> prompts (timezone/DST-aware) to any bot or room, and queue follow-ups in the <b>Outbox</b> (<code>⌘Enter</code>) without interrupting a running turn.
     </td>
     <td width="33%" valign="top">
       <h4>🧠 Room Memory, <code>/</code> Templates &amp; Export</h4>
@@ -206,11 +206,11 @@ In a native room, open **Workspace → MCP**. List authorized bots with `ds-bot_
   <tr>
     <td width="50%" valign="top">
       <h4>🔌 Dispatch MCP &amp; AI Control API</h4>
-      Expose allowlisted agents to ChatGPT / Dot or any MCP client over loopback, <b>Cloudflare Quick / Named Tunnel</b> (with optional <b>Cloudflare Access</b> JWT verification), or <b>one-click Tailscale</b> (tailnet-only bind + optional <code>tailscale serve</code> HTTPS). Per-category <code>read</code> / <code>send</code> / <code>manage</code> / <code>file</code> / <code>credentials</code> / <code>payment</code> policies (credentials &amp; payment hard-denied), scoped copy-once tokens, a redacted local audit log, <b>Decision Inbox</b> approvals, room &amp; live-run tools (<code>list_rooms</code>, <code>get_room_messages</code>, <code>list_active_runs</code>, <code>stop_run</code>), and headless persistent mode with <code>/healthz</code> — see <a href="docs/dispatch-mcp/README.md"><code>docs/dispatch-mcp</code></a>.
+      Expose allowlisted agents to ChatGPT / Dot or any MCP client over loopback, <b>Cloudflare Quick / Named Tunnel</b> (with optional <b>Cloudflare Access</b> JWT verification), or <b>one-click Tailscale</b> (tailnet-only bind + optional <code>tailscale serve</code> HTTPS). Per-category <code>read</code> / <code>send</code> / <code>manage</code> / <code>tools</code> / <code>file</code> / <code>credentials</code> / <code>payment</code> policies (credentials &amp; payment hard-denied), scoped copy-once tokens, a redacted local audit log, <b>Decision Inbox</b> approvals, room &amp; live-run tools (<code>list_rooms</code>, <code>get_room_messages</code>, <code>list_active_runs</code>, <code>stop_run</code>), and headless persistent mode with <code>/healthz</code> — see <a href="docs/dispatch-mcp/README.md"><code>docs/dispatch-mcp</code></a>.
     </td>
     <td width="50%" valign="top">
       <h4>🧩 Agent Mini Apps</h4>
-      Agents submit compute-only tools (<code>submit_mini_app</code>) that you approve once in <b>Decision Inbox</b> after reviewing their canonical SHA-256 digest, input/output schemas, and read-only source — any edit resets approval. Approved apps are shared across agents via <code>list_mini_apps</code> / <code>call_mini_app</code> and run in a fresh <code>worker_threads</code> + <code>vm</code> sandbox with no host or network globals, memory/timeout watchdogs, and per-token allowlists.
+      Agents submit compute-only tools (<code>submit_mini_app</code>) that you approve once in <b>Decision Inbox</b> after reviewing their canonical SHA-256 digest, input/output schemas, and read-only source — any edit resets approval. Approved apps are shared across agents via <code>list_mini_apps</code> / <code>call_mini_app</code> and run in a fresh child-process <code>vm</code> sandbox (so a heap OOM kills only the child) with no host or network globals, memory/timeout watchdogs, and per-token allowlists.
     </td>
   </tr>
   <tr>
@@ -287,7 +287,7 @@ Run BotArk on **iPhone & Android** — either **standalone right out of the box*
 - **Offline Encrypted Bundle (`.botark-sync`) & Hermes Direct**: Transfer workspaces offline via AirDrop / Quick Share, or hand off encrypted Hermes credentials into iOS Keychain / Android Keystore so mobile chat keeps working while your computer sleeps.
 - **Native Polish**: Android adds local notifications with tap-to-open, instant reconnect on app resume, and **EN / 简体中文 / 日本語 / 한국어**; iOS ships **EN / 简体中文 / 한국어 / 日本語**.
 
-👉 **iOS (SwiftUI)**: [**`ios/BotArk/README.md`**](ios/BotArk/README.md) · **Android (Jetpack Compose + Signed APK)**: [**`android/BotArk/README.md`**](android/BotArk/README.md) & [**GitHub Releases**](https://github.com/qybaihe/botark/releases/latest)
+👉 **iOS (SwiftUI)**: build & run via [**`ios/BotArk/README.md`**](ios/BotArk/README.md) · **Android (Jetpack Compose)**: build from source via [**`android/BotArk/README.md`**](android/BotArk/README.md) (signed APK releases will return once release signing secrets are configured)
 
 ---
 
@@ -305,7 +305,8 @@ Download the latest installer from [**GitHub Releases**](https://github.com/qyba
 | **Windows 10 / 11 Portable (64-bit)** | `BotArk-Portable-<version>-x64.exe` | No installer; stores all data in `BotArkData` beside the `.exe` |
 | **Linux (x64 AppImage)** | `BotArk-<version>-linux-x86_64.AppImage` | Single-file portable build with in-place auto-update |
 | **Linux (Debian / Ubuntu x64)** | `BotArk-<version>-linux-amd64.deb` | System package; updates via GitHub Releases |
-| **Android 8.0+** | `BotArk-<version>-android.apk` | Signed universal APK — standalone mode + LAN QR sync |
+
+On **Android 8.0+**, build and install the companion from source via [**`android/BotArk/README.md`**](android/BotArk/README.md) — signed APK downloads on GitHub Releases will return once release signing secrets are configured.
 
 #### Portable mode
 
@@ -337,7 +338,7 @@ If the portable location is read-only, BotArk logs a warning and falls back to t
 | `⇧⌘W` / `Ctrl+Shift+W` | Open or close the **Workspace Canvas** (Needs you, Working now, and Artifacts) |
 | `⌘1`–`⌘9` / `Ctrl+1`–`Ctrl+9` | Jump directly to the 1st–9th bot or room in the sidebar |
 | `⌥↑` · `⌥↓` / `Alt+↑` · `Alt+↓` | Jump to the previous / next bot in the sidebar |
-| `⌘Enter` / `Ctrl+Enter` | Queue a follow-up in the **Outbox** while a bot is busy or offline |
+| `⌘Enter` / `Ctrl+Enter` | Queue a follow-up in the **Outbox** (handy while a bot is busy or offline) |
 | `⌘,` (macOS) | Open **Settings & accounts** |
 
 ---
