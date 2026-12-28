@@ -343,7 +343,7 @@ function DsBotDecisionCard({
             gesture={avatarActivity.entryGesture}
             gestureToken={`${effectiveStatus}:${settledOptionId ?? ''}`}
             size={22}
-            animate={effectiveStatus === 'pending' || effectiveStatus === 'submitting'}
+            animate={effectiveStatus === 'pending' || effectiveStatus === 'submitting' || effectiveStatus === 'resolved'}
           />
         )}
         <span className="inline-flex items-center rounded-full bg-status-attention/12 px-2 py-0.5 text-[11px] font-medium text-status-attention-ink">
