@@ -1,4 +1,4 @@
-import { BotAvatar } from '@/components/ui/Avatar'
+import { AgentAvatar } from '@/avatars/AgentAvatar'
 import { GrokBotMark } from '@/components/ui/GrokBotMark'
 import { cn } from '@/lib/cn'
 import { useBotStore } from '@/store/botStore'
@@ -19,15 +19,15 @@ export interface RoomAvatarClusterProps {
   avatarColor?: string
 }
 
-/** BotAvatar size used inside a member cluster for each cluster size. */
-const AVATAR_SIZE = {
-  xs: 'xs',
-  sm: 'xs',
-  md: 'sm',
-  lg: 'md',
-  row: 'xs',
-  tile: 'md'
-} as const
+/** Pixel size of each member avatar inside a cluster for each cluster size. */
+const AVATAR_PX: Record<RoomAvatarClusterSize, number> = {
+  xs: 24,
+  sm: 24,
+  md: 28,
+  lg: 36,
+  row: 24,
+  tile: 36
+}
 
 const OVERLAP = {
   xs: '-space-x-2',
@@ -125,16 +125,17 @@ export function RoomAvatarCluster({
               isSpeaking && 'z-10'
             )}
           >
-            <BotAvatar
-              emoji={bot?.emoji ?? '🤖'}
-              seed={bot?.id ?? m.botId}
+            <AgentAvatar
+              botId={m.botId}
+              name={m.name}
               avatar={bot?.avatar}
-              avatarShape={bot?.avatarShape}
-              avatarColor={bot?.avatarColor}
               platformId={m.platform}
-              isWorking={isSpeaking}
-              followPointer={size === 'lg'}
-              size={AVATAR_SIZE[size]}
+              state={isSpeaking ? 'speak' : 'idle'}
+              focal={isSpeaking}
+              focalPriority="room-cluster"
+              animate={isSpeaking}
+              size={AVATAR_PX[size]}
+              ringClassName={ringClassName}
             />
           </span>
         )

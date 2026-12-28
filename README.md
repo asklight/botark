@@ -326,6 +326,7 @@ Credentials stay locally on your computer (`~/Library/Application Support/botark
 
 ## 🤝 Community & Acknowledgements
 
+- Animated agent avatars in Collaboration Rooms, Live Runs, and the Decision Inbox are powered by [**Bloub**](https://github.com/meowsora/bloub) (`@meowsora/bloub-react` / `@meowsora/bloub-core`, MIT) — see [**THIRD_PARTY_NOTICES.md**](THIRD_PARTY_NOTICES.md).
 - Built with support and feedback from the [**LINUX DO**](https://linux.do/) community — where builders share ideas openly, honestly, and generously.
 - Questions, workflow tips, or new agent platform requests? Join [**GitHub Discussions**](https://github.com/qybaihe/botark/discussions).
 
