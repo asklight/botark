@@ -17,6 +17,13 @@ export interface RoomAvatarClusterProps {
   avatar?: string
   avatarShape?: string
   avatarColor?: string
+  /**
+   * Opt in to letting the speaking member request a WebGL focal slot. Defaults
+   * to false so dense lists (sidebar rows, Live Runs room rows, inspector hero,
+   * header capsule) stay on the engine SVG renderer and leave the room WebGL
+   * slot to RoomView's speaker stage.
+   */
+  allowWebgl?: boolean
 }
 
 /** Pixel size of each member avatar inside a cluster for each cluster size. */
@@ -60,8 +67,8 @@ const MARK_SIZE: Record<RoomAvatarClusterSize, number> = {
 }
 
 /**
- * Overlapping living 3D `BotAvatar` cluster representing a multi-agent room,
- * or a single custom character/photo when the room has its own appearance.
+ * Overlapping `AgentAvatar` cluster representing a multi-agent room, or a single
+ * custom character/photo when the room has its own appearance.
  */
 export function RoomAvatarCluster({
   members,
@@ -72,7 +79,8 @@ export function RoomAvatarCluster({
   seed,
   avatar,
   avatarShape,
-  avatarColor
+  avatarColor,
+  allowWebgl = false
 }: RoomAvatarClusterProps) {
   const bots = useBotStore((s) => s.bots)
   const list = Array.isArray(members) ? members : []
@@ -131,7 +139,7 @@ export function RoomAvatarCluster({
               avatar={bot?.avatar}
               platformId={m.platform}
               state={isSpeaking ? 'speak' : 'idle'}
-              focal={isSpeaking}
+              focal={allowWebgl && isSpeaking}
               focalPriority="room-cluster"
               animate={isSpeaking}
               size={AVATAR_PX[size]}

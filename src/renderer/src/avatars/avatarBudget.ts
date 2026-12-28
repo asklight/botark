@@ -183,8 +183,8 @@ export class AvatarBudget {
     this.ticker = options.ticker ?? new SharedFrameTicker()
   }
 
-  requestWebgl(id: string, priority: FocalAvatarPriority | undefined): void {
-    this.webglSlots.request(id, priority ? FOCAL_PRIORITY_WEIGHT[priority] : 0)
+  requestWebgl(id: string, priority: FocalAvatarPriority): void {
+    this.webglSlots.request(id, FOCAL_PRIORITY_WEIGHT[priority])
   }
 
   releaseWebgl(id: string): void {

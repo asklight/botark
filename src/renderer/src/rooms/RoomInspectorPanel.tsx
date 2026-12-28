@@ -70,7 +70,11 @@ export function RoomInspectorPanel({ room }: { room: CollabRoom }) {
   const accounts = useBotStore((s) => s.accounts)
   const selectBot = useBotStore((s) => s.selectBot)
   const speaker = useRooms((s) => s.speakers[room.id])
-  const liveReply = useRooms((s) => s.liveReplies[room.id])
+  // Select the boolean directly: `liveReplies[room.id]` is replaced on every streamed token,
+  // and subscribing to the object would re-render the whole inspector per token.
+  const speakerHasLiveReply = useRooms((s) =>
+    Boolean(s.speakers[room.id] && s.liveReplies[room.id]?.author === s.speakers[room.id])
+  )
   const relayPause = useRooms((s) => s.roundLimitPauses[room.id])
   const audience = useRooms((s) => s.externalAudiences[room.id])
   const binding = useRooms((s) => s.slackDestinations[room.slackParent ?? room.id])
@@ -109,7 +113,6 @@ export function RoomInspectorPanel({ room }: { room: CollabRoom }) {
     [taskSnapshot]
   )
   const roomPaused = Boolean(relayPause) && !speaker
-  const speakerHasLiveReply = Boolean(speaker && liveReply && liveReply.author === speaker)
 
   return (
     <>

@@ -20,6 +20,7 @@ import {
   liveRunAvatarActivity,
   type StuckGestureTracker
 } from '@/avatars/avatarState'
+import { createHoverFocusDebouncer, type HoverFocusDebouncer } from '@/avatars/hoverFocus'
 import { PaneHeader } from '@/components/layout/PaneHeader'
 import { Button } from '@/components/ui/Button'
 import { Dialog } from '@/components/ui/Dialog'
@@ -274,7 +275,7 @@ interface LiveRunOverviewRowProps {
   focal: boolean
   accountId?: string
   quota?: AccountQuotaSummary
-  onFocusRun: (runId: string | null) => void
+  focusControl: HoverFocusDebouncer
   onRequestStop: (run: DesktopLiveRunView, trigger: HTMLElement | null) => void
   onJump: (run: DesktopLiveRunView) => void
 }
@@ -291,7 +292,7 @@ const LiveRunOverviewRow = memo(function LiveRunOverviewRow({
   focal,
   accountId,
   quota,
-  onFocusRun,
+  focusControl,
   onRequestStop,
   onJump
 }: LiveRunOverviewRowProps) {
@@ -316,11 +317,11 @@ const LiveRunOverviewRow = memo(function LiveRunOverviewRow({
       data-testid={`live-run-${run.runId}`}
       data-phase={run.phase}
       data-stuck={stuck ? 'true' : 'false'}
-      onMouseEnter={() => onFocusRun(run.runId)}
-      onMouseLeave={() => onFocusRun(null)}
-      onFocus={() => onFocusRun(run.runId)}
+      onMouseEnter={() => focusControl.hoverEnter(run.runId)}
+      onMouseLeave={() => focusControl.hoverLeave(run.runId)}
+      onFocus={() => focusControl.focus(run.runId)}
       onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) onFocusRun(null)
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) focusControl.blur(run.runId)
       }}
       className={cn(
         'rounded-2xl border bg-surface p-3.5 shadow-soft',
@@ -469,8 +470,13 @@ export function LiveRunsOverviewPanel(props: LiveRunsOverviewPanelProps) {
   const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(() => new Set())
   const [notice, setNotice] = useState('')
   const [focusedRunId, setFocusedRunId] = useState<string | null>(null)
+  const focusControlRef = useRef<HoverFocusDebouncer | null>(null)
+  if (!focusControlRef.current) focusControlRef.current = createHoverFocusDebouncer(setFocusedRunId)
+  const focusControl = focusControlRef.current
   const triggerRef = useRef<HTMLElement | null>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
+
+  useEffect(() => () => focusControl.dispose(), [focusControl])
 
   useEffect(() => {
     if (!sync) return
@@ -613,7 +619,7 @@ export function LiveRunsOverviewPanel(props: LiveRunsOverviewPanelProps) {
                     focal={focal}
                     accountId={accountId}
                     quota={accountId ? quotaByAccount[accountId] : undefined}
-                    onFocusRun={setFocusedRunId}
+                    focusControl={focusControl}
                     onRequestStop={handleRequestStop}
                     onJump={handleJump}
                   />
