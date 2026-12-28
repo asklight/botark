@@ -48,7 +48,7 @@ Native **Jetpack Compose + Material 3 (Kotlin · Android 8.0+ / API 26+)** compa
 
 Signed APK downloads on GitHub Releases are temporarily unavailable (no APK has shipped since v0.14.1 because the `ANDROID_KEYSTORE_*` release signing secrets are not configured) — signed `BotArk-<version>-android.apk` releases will return once release signing secrets are configured. Until then, build and install from source on any Android 8.0+ phone.
 
-### Option 1: Build from Source with Gradle / Android Studio (Recommended)
+### Build with Gradle / Android Studio
 
 Debug build (development only — **never publish a debug APK**):
 
