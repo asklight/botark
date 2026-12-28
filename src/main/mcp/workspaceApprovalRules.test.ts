@@ -15,6 +15,8 @@ import {
   workspaceToolOpGroup
 } from './workspaceApprovalRules'
 
+const DIR_LINK = process.platform === 'win32' ? 'junction' : 'dir'
+
 let base: string
 let ws: string
 let outside: string
@@ -90,7 +92,7 @@ describe('workspace approval rule helpers', () => {
     expect(await realpathNearestExisting(join(ws, 'results', 'a', 'b', 'new.csv'))).toBe(
       join(ws, 'results', 'a', 'b', 'new.csv')
     )
-    await symlink(outside, join(ws, 'results', 'escape'), 'dir')
+    await symlink(outside, join(ws, 'results', 'escape'), DIR_LINK)
     expect(await realpathNearestExisting(join(ws, 'results', 'escape', 'new.csv'))).toBe(
       join(outside, 'new.csv')
     )
@@ -124,9 +126,9 @@ describe('WorkspaceApprovalRuleStore matching', () => {
   })
 
   it('blocks file-symlink and directory-symlink escapes while allowing in-folder symlinks', async () => {
-    await symlink(join(outside, 'secret.txt'), join(ws, 'docs', 'leak.txt'), 'file')
-    await symlink(outside, join(ws, 'docs', 'outdir'), 'dir')
-    await symlink(join(ws, 'docs', 'nested'), join(ws, 'docs', 'inside-link'), 'dir')
+    await symlink(join(outside, 'secret.txt'), join(ws, 'docs', 'leak.txt'))
+    await symlink(outside, join(ws, 'docs', 'outdir'), DIR_LINK)
+    await symlink(join(ws, 'docs', 'nested'), join(ws, 'docs', 'inside-link'), DIR_LINK)
     await store.create({ scopeId: SCOPE, workspaceRoot: ws, relativeDir: 'docs', ops: ['read', 'write'], persistence: 'session' })
 
     for (const opGroup of ['read', 'write'] as const) {
@@ -142,26 +144,31 @@ describe('WorkspaceApprovalRuleStore matching', () => {
     expect(await store.match({ scopeId: SCOPE, workspaceRoot: ws, opGroup: 'read', rawPath: 'docs/spec.md' })).toBeDefined()
 
     await rm(join(ws, 'docs'), { recursive: true, force: true })
-    await symlink(join(ws, 'docs-secret'), join(ws, 'docs'), 'dir')
+    await symlink(join(ws, 'docs-secret'), join(ws, 'docs'), DIR_LINK)
     expect(await store.match({ scopeId: SCOPE, workspaceRoot: ws, opGroup: 'read', rawPath: 'docs/hidden.md' })).toBeUndefined()
     expect(await store.match({ scopeId: SCOPE, workspaceRoot: ws, opGroup: 'read', rawPath: 'docs/spec.md' })).toBeUndefined()
   })
 
   it('handles case-variant paths according to the real on-disk canonical path', async () => {
-    await store.create({ scopeId: SCOPE, workspaceRoot: ws, relativeDir: 'DOCS', ops: ['read'], persistence: 'session' })
-    const [rule] = store.listForBinding(SCOPE, ws)
-    // The stored directory is canonicalized to the on-disk casing.
-    expect(rule?.directory).toBe('docs')
+    const caseInsensitive = await realpath(join(ws, 'DOCS')).then(
+      () => true,
+      () => false
+    )
+    if (caseInsensitive) {
+      await store.create({ scopeId: SCOPE, workspaceRoot: ws, relativeDir: 'DOCS', ops: ['read'], persistence: 'session' })
+      // The stored directory is canonicalized to the on-disk casing.
+      expect(store.listForBinding(SCOPE, ws)[0]?.directory).toBe('docs')
+    } else {
+      // Case-sensitive filesystem: a non-existent case variant is refused at creation (fail closed).
+      await expect(
+        store.create({ scopeId: SCOPE, workspaceRoot: ws, relativeDir: 'DOCS', ops: ['read'], persistence: 'session' })
+      ).rejects.toThrow(/existing folder/i)
+      await store.create({ scopeId: SCOPE, workspaceRoot: ws, relativeDir: 'docs', ops: ['read'], persistence: 'session' })
+    }
 
     const upper = await store.match({ scopeId: SCOPE, workspaceRoot: ws, opGroup: 'read', rawPath: 'DOCS/SPEC.MD' })
-    const canonicalUpper = await realpath(join(ws, 'DOCS', 'SPEC.MD')).catch(() => undefined)
-    if (canonicalUpper === join(ws, 'docs', 'spec.md')) {
-      // Case-insensitive filesystem: it is the same file, so it matches.
-      expect(upper).toBeDefined()
-    } else {
-      // Case-sensitive filesystem: `DOCS` does not exist, so it must fail closed.
-      expect(upper).toBeUndefined()
-    }
+    // Case-insensitive filesystems resolve DOCS/SPEC.MD to the same file; case-sensitive ones fail closed.
+    expect(Boolean(upper)).toBe(caseInsensitive)
     // A case-variant sibling never matches on any filesystem.
     expect(await store.match({ scopeId: SCOPE, workspaceRoot: ws, opGroup: 'read', rawPath: 'DOCS-SECRET/hidden.md' })).toBeUndefined()
   })
@@ -216,7 +223,7 @@ describe('WorkspaceApprovalRuleStore matching', () => {
     await expect(store.create({ scopeId: SCOPE, workspaceRoot: ws, relativeDir: 'docs/spec.md', ops: ['read'], persistence: 'session' })).rejects.toThrow(/folder/i)
     await expect(store.create({ scopeId: SCOPE, workspaceRoot: ws, relativeDir: 'missing', ops: ['read'], persistence: 'session' })).rejects.toThrow()
     await expect(store.create({ scopeId: SCOPE, workspaceRoot: ws, relativeDir: '../outside', ops: ['read'], persistence: 'session' })).rejects.toThrow()
-    await symlink(outside, join(ws, 'out-link'), 'dir')
+    await symlink(outside, join(ws, 'out-link'), DIR_LINK)
     await expect(store.create({ scopeId: SCOPE, workspaceRoot: ws, relativeDir: 'out-link', ops: ['read'], persistence: 'session' })).rejects.toThrow()
     await expect(store.create({ scopeId: SCOPE, workspaceRoot: ws, relativeDir: 'docs', ops: [], persistence: 'session' })).rejects.toThrow()
   })

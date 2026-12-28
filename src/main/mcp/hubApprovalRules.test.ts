@@ -104,7 +104,7 @@ beforeEach(async () => {
   await writeFile(join(root, 'docs', 'b.md'), 'B')
   await writeFile(join(root, 'docs-secret', 'c.md'), 'C')
   await writeFile(join(outside, 'secret.txt'), 'SECRET')
-  await symlink(join(outside, 'secret.txt'), join(root, 'docs', 'leak.md'), 'file')
+  await symlink(join(outside, 'secret.txt'), join(root, 'docs', 'leak.md'))
   mocks.open.mockResolvedValue({ canceled: false, filePaths: [root] })
   mocks.confirm.mockResolvedValue({ response: 1 })
   store = new ProjectStore(join(base, 'projects.json'), base)
