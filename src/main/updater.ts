@@ -57,6 +57,7 @@ let backgroundAbort: AbortController | undefined
 interface UpdateCheck {
   manual: boolean
   cancelled?: boolean
+  abortController?: AbortController
   done: Promise<void>
 }
 
@@ -159,10 +160,14 @@ function setAutoCheckEnabled(enabled: boolean): boolean {
   autoCheckEnabled = enabled
   if (!enabled) {
     clearAutoCheckTimers()
-    backgroundAbort?.abort()
-    backgroundAbort = undefined
-    if (activeCheck && !activeCheck.manual) activeCheck.cancelled = true
-    if (autoInstallSupported) autoUpdater.autoDownload = false
+    // An explicit manual check (including a promoted background attempt) is user-initiated:
+    // opting out of automatic checks must not abort its fetch or disable its download.
+    if (!activeCheck?.manual) {
+      backgroundAbort?.abort()
+      backgroundAbort = undefined
+      if (activeCheck) activeCheck.cancelled = true
+      if (autoInstallSupported) autoUpdater.autoDownload = false
+    }
     return autoCheckEnabled
   }
   if (autoInstallSupported) autoUpdater.autoDownload = true
@@ -264,7 +269,10 @@ async function checkViaGitHubApi(attempt: UpdateCheck): Promise<void> {
   if (!attempt.manual && (!autoCheckEnabled || attempt.cancelled)) return
   const currentVersion = app.getVersion()
   const controller = attempt.manual ? undefined : new AbortController()
-  if (controller) backgroundAbort = controller
+  if (controller) {
+    attempt.abortController = controller
+    backgroundAbort = controller
+  }
   const timeout = AbortSignal.timeout(12_000)
   const signal = controller ? AbortSignal.any([timeout, controller.signal]) : timeout
   try {
@@ -333,16 +341,17 @@ async function configure(): Promise<void> {
     nativeCheckInFlight = false
     const manual = activeCheck?.manual ?? false
     if (!manual && (!autoCheckEnabled || activeCheck?.cancelled)) return
+    const willDownload = auto && Boolean(autoUpdater.autoDownload)
     lastInfo = info
     latestVersionTag = info.version
     downloaded = false
-    downloadInFlight = auto
+    downloadInFlight = willDownload
     lastSentPercent = -1
     maybeShowUpdatePopup(info.version, {
       manual,
       releaseNotes: info.releaseNotes,
       manualInstall: !auto,
-      phase: auto ? 'downloading' : 'available'
+      phase: willDownload ? 'downloading' : 'available'
     })
     broadcast({
       type: 'available',
@@ -452,10 +461,12 @@ async function runCheck(attempt: UpdateCheck): Promise<void> {
 }
 
 function check(manual = false): Promise<void> {
-  if (activeCheck) {
+  if (activeCheck && !activeCheck.cancelled) {
     if (manual && !activeCheck.manual) {
       activeCheck.manual = true
-      activeCheck.cancelled = false
+      if (backgroundAbort && backgroundAbort === activeCheck.abortController) {
+        backgroundAbort = undefined
+      }
       if (autoInstallSupported) autoUpdater.autoDownload = true
       broadcast({ type: 'checking' })
     }
@@ -463,7 +474,11 @@ function check(manual = false): Promise<void> {
   }
   const attempt: UpdateCheck = {
     manual,
-    done: Promise.resolve().then(() => runCheck(attempt)).finally(() => { activeCheck = undefined })
+    done: Promise.resolve()
+      .then(() => runCheck(attempt))
+      .finally(() => {
+        if (activeCheck === attempt) activeCheck = undefined
+      })
   }
   activeCheck = attempt
   if (manual) broadcast({ type: 'checking' })

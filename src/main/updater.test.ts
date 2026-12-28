@@ -624,5 +624,156 @@ describe('updater', () => {
       expect(mocks.FakeBrowserWindow.popups).toHaveLength(0)
       expect(sentEvents).toEqual([])
     })
+
+    it('does not abort a background GitHub fetch that was promoted to a manual check when auto-check is then disabled', async () => {
+      state.appImage = undefined
+      delete process.env['APPIMAGE']
+      vi.useFakeTimers()
+      await loadUpdater()
+
+      let capturedSignal: AbortSignal | undefined
+      let resolveFetch!: (res: Response) => void
+      globalThis.fetch = vi.fn((_url, init) => {
+        capturedSignal = init?.signal ?? undefined
+        return new Promise<Response>((resolve) => { resolveFetch = resolve })
+      }) as unknown as typeof fetch
+
+      await vi.advanceTimersByTimeAsync(8_000)
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1)
+
+      // User clicks "Check for updates" while the background fetch is in flight, then turns off auto-check.
+      const manualDone = handlers.get(UPDATE_CHANNELS.check)!(mainEvent()) as Promise<unknown>
+      expect(handlers.get(UPDATE_CHANNELS.setAutoCheck)!(mainEvent(), false)).toEqual({ autoCheckForUpdates: false })
+      expect(capturedSignal?.aborted).toBe(false)
+
+      resolveFetch(new Response(JSON.stringify({
+        tag_name: 'v0.26.0',
+        prerelease: false,
+        draft: false,
+        body: 'Promoted manual check'
+      }), { status: 200 }))
+      await manualDone
+
+      expect(mocks.FakeBrowserWindow.popups).toHaveLength(1)
+      expect(sentEvents).toContainEqual(expect.objectContaining({ type: 'available', version: '0.26.0' }))
+      expect(sentEvents).not.toContainEqual(expect.objectContaining({ type: 'error' }))
+    })
+
+    it('starts a fresh manual fetch instead of adopting a background attempt just cancelled by setAutoCheck(false)', async () => {
+      state.appImage = undefined
+      delete process.env['APPIMAGE']
+      vi.useFakeTimers()
+      await loadUpdater()
+
+      const signals: AbortSignal[] = []
+      globalThis.fetch = vi.fn((_url, init) => {
+        const signal = init?.signal
+        if (signal) signals.push(signal)
+        if (signals.length === 1) {
+          return new Promise<Response>((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(new DOMException('The operation was aborted', 'AbortError')))
+          })
+        }
+        return Promise.resolve(new Response(JSON.stringify({
+          tag_name: 'v0.27.0',
+          prerelease: false,
+          draft: false,
+          body: 'Fresh manual check'
+        }), { status: 200 }))
+      }) as unknown as typeof fetch
+
+      await vi.advanceTimersByTimeAsync(8_000)
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1)
+
+      // Disable auto-check (cancels + aborts attempt 1), then immediately run a manual check.
+      expect(handlers.get(UPDATE_CHANNELS.setAutoCheck)!(mainEvent(), false)).toEqual({ autoCheckForUpdates: false })
+      expect(signals[0]?.aborted).toBe(true)
+
+      await handlers.get(UPDATE_CHANNELS.check)!(mainEvent())
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+
+      expect(globalThis.fetch).toHaveBeenCalledTimes(2)
+      expect(signals[1]?.aborted).toBe(false)
+      expect(mocks.FakeBrowserWindow.popups).toHaveLength(1)
+      expect(sentEvents).toContainEqual(expect.objectContaining({ type: 'available', version: '0.27.0' }))
+      expect(sentEvents).not.toContainEqual(expect.objectContaining({ type: 'error' }))
+    })
+
+    it('keeps a promoted manual native check downloadable after setAutoCheck(false) and never opens a dead downloading popup', async () => {
+      vi.useFakeTimers()
+      await loadUpdater()
+
+      let resolveNative!: (value: unknown) => void
+      autoUpdaterMock.checkForUpdates.mockImplementationOnce(async () => {
+        autoUpdaterMock.emit('update-available', { version: '0.30.0', releaseNotes: 'notes' })
+        return new Promise((resolve) => { resolveNative = resolve })
+      })
+
+      await vi.advanceTimersByTimeAsync(8_000)
+      expect(autoUpdaterMock.checkForUpdates).toHaveBeenCalledTimes(1)
+
+      // Promote the in-flight native check to manual, then disable auto-check.
+      const manualDone = handlers.get(UPDATE_CHANNELS.check)!(mainEvent()) as Promise<unknown>
+      expect(handlers.get(UPDATE_CHANNELS.setAutoCheck)!(mainEvent(), false)).toEqual({ autoCheckForUpdates: false })
+      expect(autoUpdaterMock.autoDownload).toBe(true)
+
+      resolveNative({ isUpdateAvailable: true, updateInfo: { version: '0.30.0' }, downloadPromise: Promise.resolve([]) })
+      await manualDone
+
+      expect(mocks.FakeBrowserWindow.popups).toHaveLength(1)
+      const popup = mocks.FakeBrowserWindow.popups[0]!
+      const info = (await handlers.get(UPDATE_WINDOW_CHANNELS.getInfo)!({
+        sender: popup.webContents,
+        senderFrame: popup.webContents.mainFrame
+      })) as UpdatePromptInfo
+      expect(info.phase).toBe('downloading')
+
+      // Also verify that if update-available arrives while autoDownload is false on an auto-install build,
+      // the popup opens in "available" phase and "Update now" actually triggers downloadUpdate().
+      popup.close()
+      const mod = await loadUpdater()
+      void mod
+      expect(handlers.get(UPDATE_CHANNELS.setAutoCheck)!(mainEvent(), false)).toEqual({ autoCheckForUpdates: false })
+      autoUpdaterMock.checkForUpdates.mockImplementationOnce(async () => {
+        autoUpdaterMock.autoDownload = false
+        autoUpdaterMock.emit('update-available', { version: '0.31.0', releaseNotes: 'notes' })
+        return { isUpdateAvailable: true, updateInfo: { version: '0.31.0' } }
+      })
+      await handlers.get(UPDATE_CHANNELS.check)!(mainEvent())
+      const secondPopup = mocks.FakeBrowserWindow.popups[0]!
+      const secondInfo = (await handlers.get(UPDATE_WINDOW_CHANNELS.getInfo)!({
+        sender: secondPopup.webContents,
+        senderFrame: secondPopup.webContents.mainFrame
+      })) as UpdatePromptInfo
+      expect(secondInfo.phase).toBe('available')
+
+      await handlers.get(UPDATE_WINDOW_CHANNELS.updateNow)!({
+        sender: secondPopup.webContents,
+        senderFrame: secondPopup.webContents.mainFrame
+      })
+      expect(autoUpdaterMock.downloadUpdate).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not let a hung cancelled native check swallow the startup check after re-enabling auto-check', async () => {
+      vi.useFakeTimers()
+      await loadUpdater()
+
+      // First native check hangs indefinitely.
+      autoUpdaterMock.checkForUpdates
+        .mockImplementationOnce(() => new Promise(() => undefined))
+        .mockResolvedValueOnce({ isUpdateAvailable: false, updateInfo: { version: '0.22.1' } })
+
+      await vi.advanceTimersByTimeAsync(8_000)
+      expect(autoUpdaterMock.checkForUpdates).toHaveBeenCalledTimes(1)
+
+      // Disable then re-enable while the first native check is still hung.
+      expect(handlers.get(UPDATE_CHANNELS.setAutoCheck)!(mainEvent(), false)).toEqual({ autoCheckForUpdates: false })
+      expect(handlers.get(UPDATE_CHANNELS.setAutoCheck)!(mainEvent(), true)).toEqual({ autoCheckForUpdates: true })
+      expect(vi.getTimerCount()).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(8_000)
+      expect(autoUpdaterMock.checkForUpdates).toHaveBeenCalledTimes(2)
+      expect(vi.getTimerCount()).toBe(1)
+    })
   })
 })
