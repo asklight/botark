@@ -138,11 +138,12 @@ export class FoAdapter implements PlatformAdapter {
         live.add(item.accountId)
         this.rememberAuth(item.accountId, item)
       }
-      for (const id of [...this.accounts.keys()]) {
+      for (const id of new Set([...this.accounts.keys(), ...this.conversationEpochByAccount.keys()])) {
         if (!live.has(id)) {
           this.accounts.delete(id)
           this.statuses.delete(id)
           this.conversationByAccount.delete(id)
+          this.conversationEpochByAccount.delete(id)
         }
       }
       return [...this.accounts.values()]

@@ -126,6 +126,11 @@ export function __setFoToolCallerForTests(caller: ToolCaller | null): void {
   toolCallerOverride = caller
 }
 
+/** Test seam: number of in-memory conversation-epoch floors currently retained. */
+export function __foEpochFloorCountForTests(): number {
+  return epochFloors.size
+}
+
 function requireToolSuccess(result: unknown): unknown {
   if (asRecord(result).isError === true) {
     // Avoid leaking provider response text into the UI or logs on failure.
@@ -365,7 +370,8 @@ export async function foClearAuth(accountId: string): Promise<FoAuthStatus> {
     await withAccountLock(async () => {
       for (const key of listVaultKeys(VAULT_PREFIX)) {
         const id = key.slice(VAULT_PREFIX.length)
-        nextEpoch(id, (await readAccount(id))?.conversationEpoch)
+        const current = await readAccount(id)
+        if (current) nextEpoch(id, current.conversationEpoch)
         await deleteVaultSecret(key)
       }
     })
@@ -373,7 +379,10 @@ export async function foClearAuth(accountId: string): Promise<FoAuthStatus> {
   }
   const key = vaultKey(accountId)
   await withAccountLock(async () => {
-    nextEpoch(accountId, (await readAccount(accountId))?.conversationEpoch)
+    // Only record a floor for an account that actually had a stored row, so
+    // clearing never-configured ids cannot grow `epochFloors` without bound.
+    const current = await readAccount(accountId)
+    if (current) nextEpoch(accountId, current.conversationEpoch)
     await deleteVaultSecret(key)
   })
   return { accountId, signedIn: false }

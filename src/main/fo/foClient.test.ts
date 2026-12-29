@@ -23,6 +23,7 @@ vi.mock('../muse/accountProxy', () => ({ loadAccountProxyUrl: async () => undefi
 vi.mock('../proxyTransport', () => ({ proxyFetch: vi.fn() }))
 
 import {
+  __foEpochFloorCountForTests,
   __setFoToolCallerForTests,
   errorStatus,
   extractToolPayload,
@@ -426,5 +427,25 @@ describe('foConfigure / foAsk / foReply', () => {
     inFlight.resolve(toolResult({ status: 'complete', conversationId: 'c-stale', response: 'Late' }))
     await stale
     expect((await foAuthStatus('acc-1')).conversationId).toBe('c-fresh')
+  })
+
+  it('does not grow epochFloors when clearing or forgetting never-configured accounts', async () => {
+    __setFoToolCallerForTests(async () => toolResult({ conversations: [] }))
+    const baseline = __foEpochFloorCountForTests()
+    for (let i = 0; i < 500; i++) {
+      await foClearAuth(`ghost-${i}`)
+      await foForgetConversation(`ghost-${i}`)
+    }
+    await foClearAuth('*')
+    expect(__foEpochFloorCountForTests()).toBe(baseline)
+
+    // A real account records exactly one floor when cleared, and repeated clears
+    // of that now-empty id do not add more.
+    await foConfigure('acc-real', 'wak_real')
+    await foClearAuth('acc-real')
+    expect(__foEpochFloorCountForTests()).toBe(baseline + 1)
+    await foClearAuth('acc-real')
+    await foClearAuth('acc-real')
+    expect(__foEpochFloorCountForTests()).toBe(baseline + 1)
   })
 })

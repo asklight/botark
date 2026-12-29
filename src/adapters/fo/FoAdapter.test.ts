@@ -55,6 +55,25 @@ describe('FoAdapter', () => {
     expect(adapter.getConversationId('acc_a')).toBeUndefined()
   })
 
+  it('prunes conversation epoch counters for accounts no longer listed', async () => {
+    const adapter = new FoAdapter()
+    const epochs = (adapter as unknown as { conversationEpochByAccount: Map<string, number> })
+      .conversationEpochByAccount
+    bridge.listAccounts.mockResolvedValueOnce([
+      { accountId: 'acc_a', signedIn: true, displayName: 'Fo' },
+      { accountId: 'acc_b', signedIn: true, displayName: 'Fo' }
+    ])
+    await adapter.listAccounts()
+    adapter.clearConversation('acc_a')
+    adapter.clearConversation('acc_b')
+    adapter.clearConversation('acc_never_listed')
+    expect([...epochs.keys()].sort()).toEqual(['acc_a', 'acc_b', 'acc_never_listed'])
+
+    bridge.listAccounts.mockResolvedValueOnce([{ accountId: 'acc_b', signedIn: true, displayName: 'Fo' }])
+    await adapter.listAccounts()
+    expect([...epochs.keys()]).toEqual(['acc_b'])
+  })
+
   it('polls get_fo_reply while working and emits the final reply once', async () => {
     vi.useFakeTimers()
     const adapter = new FoAdapter()
