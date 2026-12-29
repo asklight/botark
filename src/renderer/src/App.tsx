@@ -10,6 +10,7 @@ import { PeerPairingDialog } from '@/components/peers/PeerPairingDialog'
 import { WorkspaceRulePromptHost } from '@/rooms/WorkspaceRuleDialog'
 import { Sidebar } from '@/components/sidebar/Sidebar'
 import { usePeerSelection } from '@/services/peerSelection'
+import { startPeerInviteLinkBridge } from '@/services/peerInviteLinkBridge'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { UpdateBanner } from '@/components/update/UpdateBanner'
 import { ToastHost } from '@/components/ui/ToastHost'
@@ -265,6 +266,7 @@ export default function App() {
     return startMcpAutoStart((scope, request) => workspace.manage(scope, request))
   }, [])
   useEffect(() => window.electron?.onOpenSettings?.(openSettingsFromMenu), [])
+  useEffect(() => startPeerInviteLinkBridge(), [])
   useEffect(
     () =>
       getBridge()?.credentialVault?.onOpenWebSession?.(({ botId, url }) => {

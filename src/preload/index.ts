@@ -108,7 +108,7 @@ import {
   type MuseMainEvent,
   type UpdateStatusEvent
 } from '@shared/ipc'
-import { PEER_SYNC_CHANNELS, type PeerInbound, type PeerSyncStateView } from '@shared/peerSync'
+import { PEER_SYNC_CHANNELS, type PeerInbound, type PeerInviteLinkEvent, type PeerSyncStateView } from '@shared/peerSync'
 import {
   MOBILE_SYNC_CHANNELS,
   type MobileRelayCommand,
@@ -526,6 +526,12 @@ const bridge: BotHubBridge = {
       const handler = (_event: unknown, payload: PeerInbound) => listener(payload)
       ipcRenderer.on(PEER_SYNC_CHANNELS.inbound, handler)
       return () => ipcRenderer.removeListener(PEER_SYNC_CHANNELS.inbound, handler)
+    },
+    onInviteLink: (listener) => {
+      const handler = (_event: unknown, payload: PeerInviteLinkEvent) => listener(payload)
+      ipcRenderer.on(PEER_SYNC_CHANNELS.inviteLink, handler)
+      ipcRenderer.send(PEER_SYNC_CHANNELS.inviteLinkReady)
+      return () => ipcRenderer.removeListener(PEER_SYNC_CHANNELS.inviteLink, handler)
     }
   },
   credentialVault: {
