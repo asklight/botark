@@ -302,8 +302,8 @@ Download the latest installer from [**GitHub Releases**](https://github.com/qyba
 | :--- | :--- | :--- |
 | **macOS (Apple Silicon M1–M4)** | `BotArk-<version>-arm64.dmg` | ✅ **Apple Developer ID signed & notarized** — drag into `Applications` and open directly |
 | **macOS (Intel x64)** | `BotArk-<version>-x64.dmg` | ✅ **Apple Developer ID signed & notarized** — no Gatekeeper prompts |
-| **Windows 10 / 11 (64-bit)** | `BotArk-Setup-<version>-x64.exe` | One-click NSIS installer (preserves local data across upgrades) |
-| **Windows 10 / 11 Portable (64-bit)** | `BotArk-Portable-<version>-x64.exe` | No installer; stores all data in `BotArkData` beside the `.exe` |
+| **Windows 10 / 11 (64-bit)** | `BotArk-Setup-<version>-x64.exe` | Assisted NSIS installer (preserves local data across upgrades) — see [Code signing policy](#code-signing-policy) |
+| **Windows 10 / 11 Portable (64-bit)** | `BotArk-Portable-<version>-x64.exe` | No installer; stores all data in `BotArkData` beside the `.exe` — see [Code signing policy](#code-signing-policy) |
 | **Linux (x64 AppImage)** | `BotArk-<version>-linux-x86_64.AppImage` | Single-file portable build with in-place auto-update |
 | **Linux (Debian / Ubuntu x64)** | `BotArk-<version>-linux-amd64.deb` | System package; updates via GitHub Releases |
 
@@ -325,6 +325,18 @@ If the portable location is read-only, BotArk logs a warning and falls back to t
 
 > [!TIP]
 > Click the bespoke **✦ Spark** icon at the bottom-left of the sidebar anytime to open the **3-Step Visual Guide**.
+
+---
+
+## Code signing policy
+
+Free code signing provided by SignPath.io, certificate by SignPath Foundation
+
+BotArk's Windows release executables (`BotArk-Setup-<version>-x64.exe` and `BotArk-Portable-<version>-x64.exe`) are built from this repository by GitHub Actions on GitHub-hosted runners and submitted to [SignPath.io](https://about.signpath.io/) for Authenticode signing with a [SignPath Foundation](https://signpath.org/) certificate. Each release signing request is manually approved before the signed binaries are published. Releases published before SignPath signing was enabled for the repository remain unsigned; the publisher shown by Windows for signed releases is **SignPath Foundation**. Maintainer setup details live in [`docs/release-signing.md`](docs/release-signing.md).
+
+- **Committers and reviewers:** [BotArk contributors](https://github.com/qybaihe/botark/graphs/contributors)
+- **Approvers:** [BotArk maintainer (`@qybaihe`)](https://github.com/qybaihe)
+- **Privacy policy:** BotArk has zero telemetry and operates no BotArk backend; it does not transfer information to networked systems unless you add an account, enable a feature, or use the GitHub Releases update check (on by default, disableable in **Settings → General**). See the code-verified outbound network inventory in [**PRIVACY.md**](PRIVACY.md). Third-party platforms you sign in to apply their own privacy policies.
 
 ---
 

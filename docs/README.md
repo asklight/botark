@@ -14,6 +14,7 @@ Welcome to the **BotArk** documentation directory.
 
 - [Privacy & Outbound Network Inventory](../PRIVACY.md) — Code-verified list of every outbound request BotArk can make, what it sends, defaults, and how to disable each one.
 - [Dispatch MCP Connector](./dispatch-mcp/README.md) — ChatGPT / Dot task delegation (local-only by default) with explicit opt-in Quick or Named Cloudflare Tunnels, tailnet-only Tailscale, and optional origin-verified Cloudflare Access JWT defense-in-depth.
+- [Windows Release Code Signing (SignPath Foundation)](./release-signing.md) — Maintainer runbook for enabling gated SignPath Authenticode signing of Windows releases, the ready-to-paste Artifact Configuration XML, and how `latest.yml` / `.blockmap` are refreshed after signing.
 
 ## Design drafts
 

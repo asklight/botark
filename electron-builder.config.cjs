@@ -6,7 +6,8 @@
 //   macOS Notarization:    (APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID)
 //                       or (APPLE_API_KEY + APPLE_API_KEY_ID + APPLE_API_ISSUER)
 //                       or (APPLE_KEYCHAIN_PROFILE [+ APPLE_KEYCHAIN])
-//   Windows:               WIN_CSC_LINK, WIN_CSC_KEY_PASSWORD
+//   Windows (local/PFX):   WIN_CSC_LINK, WIN_CSC_KEY_PASSWORD
+//   Windows (CI):          SignPath Foundation post-build signing in release.yml (see docs/release-signing.md)
 const { existsSync } = require('node:fs')
 const { join } = require('node:path')
 const has = (name) => Boolean(process.env[name] && process.env[name].trim())
