@@ -94,7 +94,26 @@ export const SCOPED_EN: Record<string, string> = {
   'avatar.state.think': 'thinking',
   'avatar.state.work': 'working',
   'avatar.state.speak': 'speaking',
-  'avatar.state.sleep': 'resting'
+  'avatar.state.sleep': 'resting',
+  'connectivity.test': 'Test connectivity',
+  'connectivity.testing': 'Testing…',
+  'connectivity.reachable': 'Reachable',
+  'connectivity.unreachable': 'Unreachable',
+  'connectivity.rtt': '{rtt} ms',
+  'connectivity.egressProxy': 'via proxy',
+  'connectivity.egressDirect': 'direct',
+  'connectivity.reason.timeout': 'Connection timed out',
+  'connectivity.reason.aborted': 'Probe cancelled',
+  'connectivity.reason.dns': 'DNS lookup failed',
+  'connectivity.reason.tls': 'TLS handshake failed',
+  'connectivity.reason.proxy_auth': 'Proxy authentication required (407)',
+  'connectivity.reason.proxy_refused': 'Proxy refused the connection',
+  'connectivity.reason.proxy_unreachable': 'Proxy unreachable',
+  'connectivity.reason.proxy_config': 'Saved proxy could not be read; direct connection blocked',
+  'connectivity.reason.http_error': 'Endpoint returned HTTP {status}',
+  'connectivity.reason.redirect_blocked': 'Cross-origin redirect blocked',
+  'connectivity.reason.unsupported_platform': 'No fixed remote endpoint for this platform',
+  'connectivity.reason.network': 'Network error'
 }
 
 /** Lightweight i18n: English source strings are keys; zh-CN/ja/es/ko/ca dictionaries override. `{name}` placeholders. */
