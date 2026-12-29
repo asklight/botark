@@ -14,7 +14,7 @@ import type {
   TodaySendRequest,
   TodaySendResult
 } from './today'
-import type { FoAskRequest, FoAskResult, FoAuthStatus, FoConfigureRequest, FoConversationRequest, FoConversationResult, FoConversationsResult, FoReplyRequest } from './fo'
+import type { FoAskRequest, FoAskResult, FoAuthStatus, FoConfigureRequest, FoReplyRequest } from './fo'
 import type { SlackBridge } from './slack'
 import type { WorkspaceBridge } from './workspace'
 import type { PortalBridge } from './workspacePortal'
@@ -287,10 +287,10 @@ export interface FoBridge {
   listAccounts(): Promise<FoAuthStatus[]>
   configure(request: FoConfigureRequest): Promise<FoAuthStatus>
   clearAuth(accountId: string): Promise<FoAuthStatus>
+  /** Clear the remembered Fo conversation without removing the stored API key. */
+  forgetConversation(accountId: string): Promise<FoAuthStatus>
   ask(request: FoAskRequest): Promise<FoAskResult>
   reply(request: FoReplyRequest): Promise<FoAskResult>
-  listConversations(accountId: string): Promise<FoConversationsResult>
-  getConversation(request: FoConversationRequest): Promise<FoConversationResult>
 }
 
 export interface DotBridge {

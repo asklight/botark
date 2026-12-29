@@ -24,7 +24,7 @@ import {
 } from './botNaming'
 import {
   ATTACHMENTS_LOST_TEXT, clearNoReplyFlag, createDeliveryAttempts, deliveryAfterError,
-  formatDeliveryError, hasLostAttachments, isSupersededTurnError, sanitizePersisted, SEND_HARD_TIMEOUT_MS,
+  formatDeliveryError, hasLostAttachments, isSupersededTurnError, sanitizePersisted, sendHardTimeoutMs,
   SEND_STILL_PENDING_TEXT, SEND_TIMEOUT_TEXT, SendTimeoutError, withTimeout
 } from './delivery'
 import { createShardedWorkspaceStorage } from './workspaceStorage'
@@ -335,6 +335,10 @@ export interface BotHubState {
   switchGeminiWebSession: (botId: string, sessionId: string) => Promise<void>
   startNewGeminiWebSession: (botId: string) => void
   deleteGeminiWebSession: (botId: string, sessionId: string) => Promise<void>
+  /** Start a fresh Fo conversation (clears the remembered Fo thread in Main and locally). */
+  startNewFoSession: (botId: string) => Promise<void>
+  /** Drop a Fo bot's bound conversation without clearing local messages (e.g. after rekey). */
+  detachFoConversation: (botId: string) => void
 
   // Bot details
   updateNotes: (botId: string, notes: string) => void
@@ -1316,7 +1320,7 @@ export const useBotStore = create<BotHubState>()(
           onAccepted,
           ...(abortController ? { signal: abortController.signal } : {})
         }),
-        SEND_HARD_TIMEOUT_MS,
+        sendHardTimeoutMs(bot.platformId),
         (late) => {
           try {
             if (late.ok) applyReceipt(late.value)
@@ -2723,6 +2727,24 @@ export const useBotStore = create<BotHubState>()(
       }
     },
 
+    startNewFoSession: async (botId) => {
+      const bot = get().bots.find((b) => b.id === botId)
+      if (!bot || bot.platformId !== 'fo') return
+      const selection = markSessionSelection(botId)
+      const foAdapter = adapterRegistry.get('fo') as { clearConversation?: (accountId: string) => void } | undefined
+      foAdapter?.clearConversation?.(bot.activeAccountId)
+      const api = electronBridge()?.fo
+      if (api?.forgetConversation) await api.forgetConversation(bot.activeAccountId)
+      if (isCurrentSession(bot, selection)) setFreshSession(bot, undefined)
+    },
+
+    detachFoConversation: (botId) => {
+      const bot = get().bots.find((b) => b.id === botId)
+      if (!bot || bot.platformId !== 'fo' || !bot.activeSessionId) return
+      markSessionSelection(botId)
+      patchBot(botId, () => ({ activeSessionId: undefined }))
+    },
+
     updateNotes: (botId, notes) => patchBot(botId, () => ({ notes })),
 
     addMemory: (botId, text) => {
@@ -2918,6 +2940,20 @@ export const useBotStore = create<BotHubState>()(
           const owners = get().bots.filter((bot) => bot.activeAccountId === accountId && bot.activeSessionId)
           await Promise.all(owners.map((bot) => get().switchDoubaoSession(bot.id, bot.activeSessionId!)
             .catch((error) => { if (isCurrent()) setChatActionError(bot.id, errorMessage(error)) })))
+        } else if (account.platformId === 'fo' && isLive) {
+          // Restore the remembered Fo thread for bots that have none bound yet
+          // (e.g. after a restart before the first receipt was persisted).
+          const foAdapter = adapterRegistry.get('fo') as {
+            getConversationId?: (id: string) => string | undefined
+          } | undefined
+          const remembered = foAdapter?.getConversationId?.(accountId)
+          if (remembered) {
+            for (const bot of get().bots) {
+              if (bot.platformId === 'fo' && bot.activeAccountId === accountId && !bot.activeSessionId) {
+                patchBot(bot.id, () => ({ activeSessionId: remembered }))
+              }
+            }
+          }
         } else if (account.platformId === 'antigravity' && isLive) {
           const bridge = electronBridge()
           void bridge?.antigravity

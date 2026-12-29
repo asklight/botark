@@ -279,10 +279,9 @@ const bridge: BotHubBridge = {
     listAccounts: () => ipcRenderer.invoke(FO_CHANNELS.listAccounts),
     configure: (request) => ipcRenderer.invoke(FO_CHANNELS.configure, request),
     clearAuth: (accountId) => ipcRenderer.invoke(FO_CHANNELS.clearAuth, accountId),
+    forgetConversation: (accountId) => ipcRenderer.invoke(FO_CHANNELS.forgetConversation, accountId),
     ask: (request) => ipcRenderer.invoke(FO_CHANNELS.ask, request),
-    reply: (request) => ipcRenderer.invoke(FO_CHANNELS.reply, request),
-    listConversations: (accountId) => ipcRenderer.invoke(FO_CHANNELS.listConversations, accountId),
-    getConversation: (request) => ipcRenderer.invoke(FO_CHANNELS.getConversation, request)
+    reply: (request) => ipcRenderer.invoke(FO_CHANNELS.reply, request)
   },
   hermes: {
     configure: (request) => ipcRenderer.invoke(HERMES_CHANNELS.configure, request),

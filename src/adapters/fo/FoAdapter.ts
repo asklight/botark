@@ -1,5 +1,16 @@
 import { getBotHubBridge } from '../meta-muse/electronBridge'
 import {
+  FO_ERROR_BRIDGE_UNAVAILABLE,
+  FO_ERROR_TASK_FAILED,
+  FO_MAX_CONSECUTIVE_POLL_FAILURES,
+  FO_MIN_POLL_INTERVAL_MS,
+  FO_POLL_BACKOFF_BASE_MS,
+  FO_POLL_BACKOFF_MAX_MS,
+  FO_POLL_WAIT_SECONDS,
+  FO_REPLY_DEADLINE_MS,
+  type FoAskResult
+} from '@shared/fo'
+import {
   AdapterError,
   type AdapterEvent,
   type AdapterListener,
@@ -12,10 +23,6 @@ import {
   type Unsubscribe
 } from '../types'
 import type { FoBridge } from '@shared/bridge'
-
-/** Fo turns can involve phone calls; allow a long wait before giving up. */
-const REPLY_TIMEOUT_MS = 15 * 60_000
-const POLL_WAIT_SECONDS = 40
 
 /** Stop waiting in the renderer; the IPC and Fo task may still finish remotely. */
 function waitLocally<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -40,13 +47,48 @@ function waitLocally<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
   })
 }
 
+/** Abort-aware delay; rejects immediately with the abort reason when stopped. */
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason)
+  if (ms <= 0) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal!.reason)
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function isAuthFailure(status: number): boolean {
+  return status === 401 || status === 403
+}
+
+function isRetryablePollFailure(status: number): boolean {
+  return status === 429 || status >= 500 || status === 0
+}
+
+/** Exponential backoff (2s, 4s, 8s, 16s, 30s) with up to 25% jitter, capped at 30s. */
+export function foPollBackoffMs(consecutiveFailures: number, random: () => number = Math.random): number {
+  const exponential = FO_POLL_BACKOFF_BASE_MS * 2 ** Math.max(0, consecutiveFailures - 1)
+  const base = Math.min(FO_POLL_BACKOFF_MAX_MS, exponential)
+  const jitter = Math.floor(base * 0.25 * random())
+  return Math.min(FO_POLL_BACKOFF_MAX_MS, base + jitter)
+}
+
 /**
  * Fo by Wajo adapter.
  *
  * Sending calls `ask_fo` through Main (the API key never reaches the
- * renderer). ask_fo waits server-side; while the turn is `working` we poll
- * `get_fo_reply` — re-asking would start a second task. The Fo conversation
- * id is the BotArk session id, so follow-ups continue the same thread.
+ * renderer). `ask_fo` waits server-side; while the turn is `working` we poll
+ * `get_fo_reply` — re-asking would start a second task — and report each poll
+ * as live activity so the reply watchdog never treats an active turn as idle.
+ * The Fo conversation id is the BotArk session id and is handed to the store
+ * as soon as `ask_fo` accepts the turn, so Stop or a restart keeps the thread.
  */
 export class FoAdapter implements PlatformAdapter {
   readonly id = 'fo' as const
@@ -59,8 +101,29 @@ export class FoAdapter implements PlatformAdapter {
 
   private bridge(): FoBridge {
     const bridge = getBotHubBridge()?.fo
-    if (!bridge) throw new AdapterError('not-connected', 'Fo bridge unavailable (Electron main required)')
+    if (!bridge) throw new AdapterError('not-connected', FO_ERROR_BRIDGE_UNAVAILABLE)
     return bridge
+  }
+
+  /** Last Fo conversation remembered for an account (hydrated from Main on connect/list). */
+  getConversationId(accountId: string): string | undefined {
+    return this.conversationByAccount.get(accountId)
+  }
+
+  /** Forget the in-memory conversation so the next send starts a fresh Fo thread. */
+  clearConversation(accountId: string): void {
+    this.conversationByAccount.delete(accountId)
+  }
+
+  private rememberAuth(accountId: string, item: { displayName?: string; handle?: string; conversationId?: string }): void {
+    this.accounts.set(accountId, {
+      id: accountId,
+      platformId: 'fo',
+      displayName: item.displayName ?? 'Fo',
+      handle: item.handle ?? 'Fo · Wajo'
+    })
+    if (item.conversationId) this.conversationByAccount.set(accountId, item.conversationId)
+    else this.conversationByAccount.delete(accountId)
   }
 
   async listAccounts(): Promise<PlatformAccount[]> {
@@ -70,13 +133,7 @@ export class FoAdapter implements PlatformAdapter {
       for (const item of list) {
         if (!item.signedIn) continue
         live.add(item.accountId)
-        this.accounts.set(item.accountId, {
-          id: item.accountId,
-          platformId: 'fo',
-          displayName: item.displayName ?? 'Fo',
-          handle: item.handle ?? 'Fo · Wajo'
-        })
-        if (item.conversationId) this.conversationByAccount.set(item.accountId, item.conversationId)
+        this.rememberAuth(item.accountId, item)
       }
       for (const id of [...this.accounts.keys()]) {
         if (!live.has(id)) {
@@ -93,14 +150,10 @@ export class FoAdapter implements PlatformAdapter {
 
   async connect(accountId: string): Promise<ConnectionStatus> {
     const status = await this.bridge().authStatus(accountId)
-    if (status.signedIn) {
-      this.accounts.set(accountId, {
-        id: accountId,
-        platformId: 'fo',
-        displayName: status.displayName ?? 'Fo',
-        handle: status.handle ?? 'Fo · Wajo'
-      })
-      if (status.conversationId) this.conversationByAccount.set(accountId, status.conversationId)
+    if (status.signedIn) this.rememberAuth(accountId, status)
+    else {
+      this.accounts.delete(accountId)
+      this.conversationByAccount.delete(accountId)
     }
     const next: ConnectionStatus = status.signedIn ? 'online' : 'offline'
     this.setStatus(accountId, next, status.detail)
@@ -108,6 +161,7 @@ export class FoAdapter implements PlatformAdapter {
   }
 
   async disconnect(accountId: string): Promise<void> {
+    // Non-destructive: the stored key and remembered conversation stay in Main.
     this.setStatus(accountId, 'offline')
   }
 
@@ -122,49 +176,76 @@ export class FoAdapter implements PlatformAdapter {
     }), message.signal)
     message.signal?.throwIfAborted()
     if (!asked.ok) {
-      throw new AdapterError(asked.status === 401 ? 'not-connected' : 'network', asked.message)
+      if (isAuthFailure(asked.status)) this.setStatus(message.accountId, 'offline', asked.message)
+      throw new AdapterError(isAuthFailure(asked.status) ? 'not-connected' : 'network', asked.message)
     }
     const acceptedAt = Date.now()
     const conversationId = asked.conversationId ?? message.sessionId
     if (conversationId) this.conversationByAccount.set(message.accountId, conversationId)
-    message.onAccepted?.()
+    // Hand the Fo conversation id to the store immediately so Stop / restart keeps the thread.
+    message.onAccepted?.(conversationId)
     this.setStatus(message.accountId, 'busy')
-    this.emit({
-      type: 'typing',
-      conversationId: message.conversationId,
-      sessionId: conversationId,
-      accountId: message.accountId,
-      isTyping: true
-    })
+    this.emitWorking(message, conversationId, asked.status === 'working' ? asked.reply : undefined)
 
+    let keyRejected = false
     try {
       let turn = asked
-      const deadline = Date.now() + REPLY_TIMEOUT_MS
+      const deadline = Date.now() + FO_REPLY_DEADLINE_MS
+      let consecutiveFailures = 0
       while (turn.status === 'working') {
-        if (Date.now() >= deadline) {
+        const activeConversationId = turn.conversationId ?? conversationId
+        const remainingMs = deadline - Date.now()
+        if (remainingMs <= 0) {
           return {
             messageId: `fo-${acceptedAt}`,
             acceptedAt,
-            sessionId: conversationId,
+            sessionId: activeConversationId,
             noReply: true
           }
         }
+        const pollStartedAt = Date.now()
         message.signal?.throwIfAborted()
-        const next = await waitLocally(bridge.reply({
-          accountId: message.accountId,
-          conversationId: turn.conversationId ?? conversationId,
-          waitSeconds: POLL_WAIT_SECONDS
-        }), message.signal)
+        let next: FoAskResult
+        try {
+          next = await waitLocally(bridge.reply({
+            accountId: message.accountId,
+            conversationId: activeConversationId,
+            waitSeconds: FO_POLL_WAIT_SECONDS
+          }), message.signal)
+        } catch (error) {
+          message.signal?.throwIfAborted()
+          next = { ok: false, status: 0, message: error instanceof Error ? error.message : String(error) }
+        }
         message.signal?.throwIfAborted()
         if (!next.ok) {
-          throw new AdapterError('no-reply', next.message)
+          if (isAuthFailure(next.status)) {
+            keyRejected = true
+            throw new AdapterError('not-connected', next.message)
+          }
+          if (!isRetryablePollFailure(next.status)) throw new AdapterError('no-reply', next.message)
+          consecutiveFailures += 1
+          const leftMs = deadline - Date.now()
+          if (consecutiveFailures >= FO_MAX_CONSECUTIVE_POLL_FAILURES || leftMs <= 0) {
+            throw new AdapterError('no-reply', next.message)
+          }
+          await sleepAbortable(Math.min(foPollBackoffMs(consecutiveFailures), leftMs), message.signal)
+          continue
         }
+        consecutiveFailures = 0
         turn = next
         if (turn.conversationId) this.conversationByAccount.set(message.accountId, turn.conversationId)
+        if (turn.status === 'working') {
+          this.emitWorking(message, turn.conversationId ?? conversationId, turn.reply)
+          // Never tight-loop if the server answers `working` immediately.
+          const elapsed = Date.now() - pollStartedAt
+          if (elapsed < FO_MIN_POLL_INTERVAL_MS) {
+            await sleepAbortable(FO_MIN_POLL_INTERVAL_MS - elapsed, message.signal)
+          }
+        }
       }
       message.signal?.throwIfAborted()
       if (turn.status === 'failed') {
-        throw new AdapterError('no-reply', turn.reply ?? 'Fo could not complete the task')
+        throw new AdapterError('no-reply', turn.reply ?? FO_ERROR_TASK_FAILED)
       }
       const text = (turn.reply ?? '').trim()
       if (text) {
@@ -186,13 +267,19 @@ export class FoAdapter implements PlatformAdapter {
       }
     } finally {
       this.emit({
+        type: 'activity',
+        sessionId: conversationId,
+        accountId: message.accountId,
+        activity: { code: 'idle', text: null, emoji: null, agentId: null, subagents: 0, busy: false }
+      })
+      this.emit({
         type: 'typing',
         conversationId: message.conversationId,
         sessionId: conversationId,
         accountId: message.accountId,
         isTyping: false
       })
-      this.setStatus(message.accountId, 'online')
+      this.setStatus(message.accountId, keyRejected ? 'offline' : 'online')
     }
   }
 
@@ -208,6 +295,29 @@ export class FoAdapter implements PlatformAdapter {
   onMessage(listener: (message: IncomingMessage) => void): Unsubscribe {
     return this.subscribe((event) => {
       if (event.type === 'message') listener(event.message)
+    })
+  }
+
+  private emitWorking(message: OutgoingMessage, sessionId: string | undefined, progress?: string): void {
+    this.emit({
+      type: 'typing',
+      conversationId: message.conversationId,
+      sessionId,
+      accountId: message.accountId,
+      isTyping: true
+    })
+    this.emit({
+      type: 'activity',
+      sessionId,
+      accountId: message.accountId,
+      activity: {
+        code: 'fo-working',
+        text: progress?.trim() || null,
+        emoji: null,
+        agentId: null,
+        subagents: 0,
+        busy: true
+      }
     })
   }
 

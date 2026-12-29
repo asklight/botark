@@ -954,10 +954,9 @@ export const FO_CHANNELS = {
   listAccounts: 'bothub:fo:list-accounts',
   configure: 'bothub:fo:configure',
   clearAuth: 'bothub:fo:clear-auth',
+  forgetConversation: 'bothub:fo:forget-conversation',
   ask: 'bothub:fo:ask',
-  reply: 'bothub:fo:reply',
-  listConversations: 'bothub:fo:list-conversations',
-  getConversation: 'bothub:fo:get-conversation'
+  reply: 'bothub:fo:reply'
 } as const
 
 export const HARK_CHANNELS = {

@@ -7,7 +7,7 @@ import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 
 interface FoConnectFormProps {
   accountId: string
-  onConnected: (info: { handle: string; displayName: string }) => void
+  onConnected: (info: { handle: string; displayName: string; conversationId?: string }) => void
 }
 
 /**
@@ -42,7 +42,8 @@ export function FoConnectForm({ accountId, onConnected }: FoConnectFormProps) {
       setApiKey('')
       onConnected({
         handle: status.handle || 'Fo · Wajo',
-        displayName: status.displayName || 'Fo'
+        displayName: status.displayName || 'Fo',
+        ...(status.conversationId ? { conversationId: status.conversationId } : {})
       })
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))

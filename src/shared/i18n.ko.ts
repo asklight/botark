@@ -3482,4 +3482,12 @@ export const KO: Record<string, string> = {
   "Stopped waiting. Fo may still be working in Wajo.": "응답 대기를 중지했어요. Fo는 Wajo에서 아직 작업 중일 수 있어요.",
   "Fo reported an MCP tool error": "Fo에서 MCP 도구 오류를 반환했어요.",
   "Connect Fo": "Fo 연결",
+  "Fo by Wajo · MCP": "Wajo의 Fo · MCP",
+  "Fo is rate limiting requests. Try again shortly.": "Fo가 요청을 제한하고 있어요. 잠시 후 다시 시도하세요.",
+  "Fo is temporarily unavailable. Try again shortly.": "Fo를 일시적으로 사용할 수 없어요. 잠시 후 다시 시도하세요.",
+  "Fo bridge unavailable (Electron main required)": "Fo 브리지를 사용할 수 없어요(Electron 메인 프로세스 필요)",
+  "Remove key": "키 삭제",
+  "Remove the saved Fo API key? The bot stays in your sidebar; reconnect with a new key anytime.": "저장된 Fo API 키를 삭제할까요? 봇은 사이드바에 남아 있으며, 언제든 새 키로 다시 연결할 수 있어요.",
+  "Disconnected from Fo. Your API key is kept; reconnect anytime.": "Fo 연결을 해제했어요. API 키는 유지되며 언제든 다시 연결할 수 있어요.",
+  "Removed the saved Fo API key.": "저장된 Fo API 키를 삭제했어요.",
 }

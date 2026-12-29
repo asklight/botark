@@ -1,4 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import {
+  FO_ERROR_KEY_REJECTED,
+  FO_ERROR_RATE_LIMITED,
+  FO_ERROR_UNAVAILABLE
+} from '@shared/fo'
 
 const vault = new Map<string, string>()
 
@@ -18,21 +23,32 @@ vi.mock('../proxyTransport', () => ({ proxyFetch: vi.fn() }))
 
 import {
   __setFoToolCallerForTests,
+  errorStatus,
   extractToolPayload,
   foAsk,
   foAuthStatus,
+  foClearAuth,
   foConfigure,
-  foGetConversation,
-  foListConversations,
+  foForgetConversation,
   foReply,
-  parseFoConversation,
-  parseFoConversations,
   parseFoTurn,
   validateFoApiKey
 } from './foClient'
 
 function toolResult(payload: unknown): unknown {
   return { content: [{ type: 'text', text: JSON.stringify(payload) }] }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
+}
+
+function storedRaw(accountId: string): Record<string, unknown> | null {
+  const raw = vault.get(`internal.fo.${accountId}`)
+  return raw ? (JSON.parse(raw) as Record<string, unknown>) : null
 }
 
 beforeEach(() => {
@@ -44,6 +60,7 @@ describe('validateFoApiKey', () => {
   it('accepts wak_ keys and rejects others', () => {
     expect(validateFoApiKey(' wak_test123 ')).toBe('wak_test123')
     expect(validateFoApiKey('sk-test')).toBeNull()
+    expect(validateFoApiKey('wak_bad key\r\nX-Injected: 1')).toBeNull()
     expect(validateFoApiKey('')).toBeNull()
     expect(validateFoApiKey(undefined)).toBeNull()
   })
@@ -69,16 +86,47 @@ describe('payload parsing', () => {
     expect(parseFoTurn({ response: 'Hi' }).status).toBe('complete')
   })
 
-  it('parses conversation lists and history', () => {
-    expect(
-      parseFoConversations({ conversations: [{ id: 'c1', title: 'Dentist' }, { title: 'no id' }] })
-    ).toEqual([{ id: 'c1', title: 'Dentist', channel: undefined, updatedAt: undefined }])
-    const parsed = parseFoConversation(
-      { conversationId: 'c1', messages: [{ role: 'user', content: 'Hi' }, { role: 'assistant', text: 'Hello' }] },
-      'c1'
-    )
-    expect(parsed.conversation.id).toBe('c1')
-    expect(parsed.messages.map((m) => m.content)).toEqual(['Hi', 'Hello'])
+  it.each(['running', 'queued', 'processing', 'waiting_approval', 'in-progress', 'mystery_state'])(
+    'keeps polling on non-terminal or unknown status %s instead of completing (M5)',
+    (status) => {
+      expect(parseFoTurn({ status, conversationId: 'c1', progress: 'Working on it' })).toEqual({
+        status: 'working',
+        conversationId: 'c1',
+        reply: 'Working on it'
+      })
+    }
+  )
+
+  it('fails closed on explicit error payloads and empty status-less payloads (M5)', () => {
+    expect(parseFoTurn({ error: 'rate_limit_exceeded', message: 'Slow down' }).status).toBe('failed')
+    expect(parseFoTurn({ error: { code: 'plan_required' }, message: 'Upgrade' }).status).toBe('failed')
+    expect(parseFoTurn({ ok: false, message: 'Rejected' }).status).toBe('failed')
+    expect(parseFoTurn({}).status).toBe('failed')
+    // Null/absent error fields on a normal terminal payload stay complete.
+    expect(parseFoTurn({ status: 'complete', error: null, response: 'Done' }).status).toBe('complete')
+    expect(parseFoTurn({ status: 'completed', response: 'Done' }).status).toBe('complete')
+  })
+})
+
+describe('errorStatus (B3)', () => {
+  it('reads StreamableHTTPError.code even when the message omits the status', () => {
+    const unauthorized = Object.assign(new Error('Streamable HTTP error: Error POSTing to endpoint'), { code: 401 })
+    const forbidden = Object.assign(new Error('Streamable HTTP error: Error POSTing to endpoint'), { code: '403' })
+    const rateLimited = Object.assign(new Error('Streamable HTTP error: Error POSTing to endpoint'), { code: 429 })
+    const unavailable = Object.assign(new Error('Streamable HTTP error: Error POSTing to endpoint'), { code: 503 })
+    expect(errorStatus(unauthorized)).toBe(401)
+    expect(errorStatus(forbidden)).toBe(403)
+    expect(errorStatus(rateLimited)).toBe(429)
+    expect(errorStatus(unavailable)).toBe(503)
+  })
+
+  it('ignores JSON-RPC McpError codes and falls back to message parsing', () => {
+    expect(errorStatus(Object.assign(new Error('MCP error -32603: Internal error'), { code: -32603 }))).toBe(0)
+    expect(errorStatus(new Error('HTTP 401 Unauthorized'))).toBe(401)
+    expect(errorStatus(new Error('HTTP 403 Forbidden'))).toBe(403)
+    expect(errorStatus(new Error('HTTP 502 Bad Gateway'))).toBe(502)
+    expect(errorStatus(new Error('429 Too Many Requests'))).toBe(429)
+    expect(errorStatus(new Error('socket hang up'))).toBe(0)
   })
 })
 
@@ -99,11 +147,25 @@ describe('foConfigure / foAsk / foReply', () => {
 
   it('does not store a rejected key', async () => {
     __setFoToolCallerForTests(async () => {
-      throw new Error('HTTP 401 Unauthorized')
+      throw Object.assign(new Error('Streamable HTTP error: Error POSTing to endpoint'), { code: 401 })
     })
     const status = await foConfigure('acc-1', 'wak_bad')
-    expect(status.signedIn).toBe(false)
+    expect(status).toEqual({ accountId: 'acc-1', signedIn: false, detail: FO_ERROR_KEY_REJECTED })
     expect((await foAuthStatus('acc-1')).signedIn).toBe(false)
+  })
+
+  it.each([
+    [401, FO_ERROR_KEY_REJECTED],
+    [403, FO_ERROR_KEY_REJECTED],
+    [429, FO_ERROR_RATE_LIMITED],
+    [503, FO_ERROR_UNAVAILABLE]
+  ])('classifies StreamableHTTPError code %s on ask (B3)', async (code, message) => {
+    __setFoToolCallerForTests(async (_id, _key, tool) => {
+      if (tool === 'list_fo_conversations') return toolResult({ conversations: [] })
+      throw Object.assign(new Error('Streamable HTTP error: Error POSTing to endpoint'), { code })
+    })
+    await foConfigure('acc-1', 'wak_test123')
+    expect(await foAsk('acc-1', 'Hi')).toEqual({ ok: false, status: code, message })
   })
 
   it('does not save a key when the MCP tool rejects verification', async () => {
@@ -130,6 +192,22 @@ describe('foConfigure / foAsk / foReply', () => {
     expect((await foAuthStatus('acc-1')).conversationId).toBeUndefined()
   })
 
+  it('treats a 200 OK explicit error payload as failed and does not store its conversation (M5)', async () => {
+    __setFoToolCallerForTests(async (_id, _key, tool) =>
+      tool === 'list_fo_conversations'
+        ? toolResult({ conversations: [] })
+        : toolResult({ error: 'rate_limit_exceeded', message: 'Too many tasks', conversationId: 'c-err' })
+    )
+    await foConfigure('acc-1', 'wak_test123')
+    expect(await foAsk('acc-1', 'Hello')).toEqual({
+      ok: true,
+      status: 'failed',
+      conversationId: 'c-err',
+      reply: 'Too many tasks'
+    })
+    expect((await foAuthStatus('acc-1')).conversationId).toBeUndefined()
+  })
+
   it('asks, remembers the conversation, and polls instead of re-asking', async () => {
     const seen: Array<{ tool: string; args: Record<string, unknown> }> = []
     __setFoToolCallerForTests(async (_accountId, _apiKey, tool, args) => {
@@ -151,25 +229,84 @@ describe('foConfigure / foAsk / foReply', () => {
     expect(seen.at(-1)?.args).toEqual({ message: 'Thanks', conversationId: 'c9' })
   })
 
-  it('lists and reads conversations; unconfigured accounts fail closed', async () => {
-    expect(await foListConversations('nope')).toEqual({
+  it('fails closed for unconfigured accounts', async () => {
+    expect(await foAsk('nope', 'Hi')).toEqual({
       ok: false,
       status: 401,
       message: 'Fo account not configured'
     })
-    __setFoToolCallerForTests(async (_accountId, _apiKey, tool) => {
-      if (tool === 'list_fo_conversations') return toolResult({ conversations: [{ id: 'c1', title: 'Trip' }] })
-      if (tool === 'get_fo_conversation') {
-        return toolResult({ conversationId: 'c1', messages: [{ role: 'assistant', content: 'Done' }] })
-      }
+    expect(await foReply('nope')).toEqual({
+      ok: false,
+      status: 401,
+      message: 'Fo account not configured'
+    })
+  })
+
+  it('clears the remembered conversation when rekeying to a different Wajo key (B4)', async () => {
+    __setFoToolCallerForTests(async (_id, _key, tool) =>
+      tool === 'list_fo_conversations'
+        ? toolResult({ conversations: [] })
+        : toolResult({ status: 'complete', conversationId: 'c-old', response: 'Done' })
+    )
+    await foConfigure('acc-1', 'wak_first')
+    await foAsk('acc-1', 'Hi')
+    expect((await foAuthStatus('acc-1')).conversationId).toBe('c-old')
+    // Saving the same key keeps the thread.
+    expect((await foConfigure('acc-1', 'wak_first')).conversationId).toBe('c-old')
+    // Switching to a different Wajo account's key drops the old thread.
+    const rotated = await foConfigure('acc-1', 'wak_second')
+    expect(rotated.signedIn).toBe(true)
+    expect(rotated.conversationId).toBeUndefined()
+    expect(storedRaw('acc-1')).not.toHaveProperty('conversationId')
+  })
+
+  it('forgets the conversation without removing the stored key (M6)', async () => {
+    __setFoToolCallerForTests(async (_id, _key, tool) =>
+      tool === 'list_fo_conversations'
+        ? toolResult({ conversations: [] })
+        : toolResult({ status: 'complete', conversationId: 'c1', response: 'Done' })
+    )
+    await foConfigure('acc-1', 'wak_first')
+    await foAsk('acc-1', 'Hi')
+    const status = await foForgetConversation('acc-1')
+    expect(status).toMatchObject({ signedIn: true })
+    expect(status.conversationId).toBeUndefined()
+    expect(storedRaw('acc-1')?.apiKey).toBe('wak_first')
+  })
+
+  it('does not overwrite a rotated API key when an in-flight turn finishes (B2)', async () => {
+    const inFlightAsk = deferred<unknown>()
+    __setFoToolCallerForTests(async (_id, _key, tool) => {
+      if (tool === 'list_fo_conversations') return toolResult({ conversations: [] })
+      if (tool === 'ask_fo') return inFlightAsk.promise
       throw new Error(`unexpected tool ${tool}`)
     })
-    await foConfigure('acc-1', 'wak_test123')
-    expect(await foListConversations('acc-1')).toEqual({
-      ok: true,
-      conversations: [{ id: 'c1', title: 'Trip', channel: undefined, updatedAt: undefined }]
+    await foConfigure('acc-1', 'wak_old')
+    const turn = foAsk('acc-1', 'Book a table')
+    await Promise.resolve()
+    // User rotates to a different Wajo account's key while ask_fo is still running.
+    await foConfigure('acc-1', 'wak_new')
+    inFlightAsk.resolve(toolResult({ status: 'complete', conversationId: 'c-stale', response: 'Booked' }))
+    expect(await turn).toMatchObject({ ok: true, conversationId: 'c-stale' })
+    const stored = storedRaw('acc-1')
+    expect(stored?.apiKey).toBe('wak_new')
+    expect(stored).not.toHaveProperty('conversationId')
+  })
+
+  it('does not resurrect cleared credentials when an in-flight turn finishes (B2)', async () => {
+    const inFlightReply = deferred<unknown>()
+    __setFoToolCallerForTests(async (_id, _key, tool) => {
+      if (tool === 'list_fo_conversations') return toolResult({ conversations: [] })
+      if (tool === 'get_fo_reply') return inFlightReply.promise
+      throw new Error(`unexpected tool ${tool}`)
     })
-    const history = await foGetConversation('acc-1', 'c1')
-    expect(history.ok && history.messages[0].content).toBe('Done')
+    await foConfigure('acc-1', 'wak_old')
+    const turn = foReply('acc-1', { conversationId: 'c1' })
+    await Promise.resolve()
+    await foClearAuth('acc-1')
+    inFlightReply.resolve(toolResult({ status: 'complete', conversationId: 'c1', response: 'Late' }))
+    expect(await turn).toMatchObject({ ok: true })
+    expect(vault.has('internal.fo.acc-1')).toBe(false)
+    expect((await foAuthStatus('acc-1')).signedIn).toBe(false)
   })
 })

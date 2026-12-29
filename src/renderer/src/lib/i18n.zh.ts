@@ -1806,4 +1806,12 @@ export const ZH: Record<string, string> = {
   "Stopped waiting. Fo may still be working in Wajo.": "已停止等待。Fo 可能仍在 Wajo 中运行。",
   "Fo reported an MCP tool error": "Fo 返回了 MCP 工具错误。",
   "Connect Fo": "连接 Fo",
+  "Fo by Wajo · MCP": "Wajo 的 Fo · MCP",
+  "Fo is rate limiting requests. Try again shortly.": "Fo 正在限制请求频率，请稍后重试。",
+  "Fo is temporarily unavailable. Try again shortly.": "Fo 暂时不可用，请稍后重试。",
+  "Fo bridge unavailable (Electron main required)": "Fo 桥接不可用（需要 Electron 主进程）",
+  "Remove key": "移除密钥",
+  "Remove the saved Fo API key? The bot stays in your sidebar; reconnect with a new key anytime.": "移除已保存的 Fo API Key？Bot 会保留在侧边栏，之后可随时用新密钥重新连接。",
+  "Disconnected from Fo. Your API key is kept; reconnect anytime.": "已断开 Fo 连接（API Key 已保留，可随时重新连接）。",
+  "Removed the saved Fo API key.": "已移除保存的 Fo API Key。",
 }

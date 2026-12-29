@@ -71,7 +71,7 @@ Every surface in BotArk is custom-crafted around a quiet, sculptural **Sand** ae
 <table>
   <tr>
     <td width="46%" valign="middle">
-      <h3>1. Connect all 14 agent platforms in seconds</h3>
+      <h3>1. Connect all 15 agent platforms in seconds</h3>
       <p>Sign in interactively or import fleets of accounts without leaving your keyboard:</p>
       <ul>
         <li><b>Window or 1-Click Browser Auth</b> that automatically respects your system proxy</li>
@@ -227,7 +227,7 @@ In a native room, open **Workspace → MCP**. List authorized bots with `ds-bot_
 
 ---
 
-## 🤖 14 Native Platforms at a Glance
+## 🤖 15 Native Platforms at a Glance
 
 Rather than wrapping web pages in generic tabs, BotArk speaks each platform's native protocol and adapts the right-side workbench (`⌘I`) accordingly:
 
@@ -320,7 +320,7 @@ If the portable location is read-only, BotArk logs a warning and falls back to t
 
 ### 2. Add Your First Agent or Room
 
-1. Press **`⌘N` / `Ctrl+N`** (or click **`+`** at the top-left) to connect any of the 14 platforms or launch a **Multi-Agent Collaboration Room**.
+1. Press **`⌘N` / `Ctrl+N`** (or click **`+`** at the top-left) to connect any of the 15 platforms or launch a **Multi-Agent Collaboration Room**.
 2. Pick any bot or room in the sidebar to start chatting, click the **Workspace Vault** icon in the composer to attach scoped local files / MCP servers, and press **`⌘I` / `Ctrl+I`** whenever you want the right-side workbench.
 
 > [!TIP]

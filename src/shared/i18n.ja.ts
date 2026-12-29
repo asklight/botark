@@ -3480,4 +3480,12 @@ export const JA: Record<string, string> = {
   "Stopped waiting. Fo may still be working in Wajo.": "応答待ちを停止しました。Fo は Wajo で引き続き処理している場合があります。",
   "Fo reported an MCP tool error": "Fo から MCP ツールエラーが返されました。",
   "Connect Fo": "Fo に接続",
+  "Fo by Wajo · MCP": "Wajo の Fo · MCP",
+  "Fo is rate limiting requests. Try again shortly.": "Fo がリクエストを制限しています。しばらくしてからもう一度お試しください。",
+  "Fo is temporarily unavailable. Try again shortly.": "Fo は一時的に利用できません。しばらくしてからもう一度お試しください。",
+  "Fo bridge unavailable (Electron main required)": "Fo ブリッジを利用できません（Electron メインプロセスが必要です）",
+  "Remove key": "キーを削除",
+  "Remove the saved Fo API key? The bot stays in your sidebar; reconnect with a new key anytime.": "保存済みの Fo API キーを削除しますか？ボットはサイドバーに残り、いつでも新しいキーで再接続できます。",
+  "Disconnected from Fo. Your API key is kept; reconnect anytime.": "Fo から切断しました。API キーは保持されています。いつでも再接続できます。",
+  "Removed the saved Fo API key.": "保存済みの Fo API キーを削除しました。",
 }

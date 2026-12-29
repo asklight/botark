@@ -1,15 +1,19 @@
 import { net } from 'electron'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import type {
-  FoAskResult,
-  FoAuthStatus,
-  FoConversationResult,
-  FoConversationsResult,
-  FoConversationView,
-  FoMessageView,
-  FoTurnStatus
+import {
+  FO_ASK_TIMEOUT_MS,
+  FO_ERROR_KEY_INVALID,
+  FO_ERROR_KEY_REJECTED,
+  FO_ERROR_NOT_CONFIGURED,
+  FO_ERROR_RATE_LIMITED,
+  FO_ERROR_TOOL,
+  FO_ERROR_UNAVAILABLE,
+  type FoAskResult,
+  type FoAuthStatus,
+  type FoTurnStatus
 } from '@shared/fo'
+import { createMutex } from '@shared/proxyPool'
 import { deleteVaultSecret, getVaultSecret, listVaultKeys, setVaultSecret } from '../securityVault'
 import { loadAccountProxyUrl } from '../muse/accountProxy'
 import { proxyFetch } from '../proxyTransport'
@@ -22,14 +26,13 @@ import { proxyFetch } from '../proxyTransport'
  * (`wak_…`, OG Fo plan or higher) sent as the `X-API-Key` header. The key is
  * stored per BotArk account in the encrypted vault and never leaves Main.
  *
- * Tools used: ask_fo, get_fo_reply, list_fo_conversations,
- * get_fo_conversation. ask_fo waits server-side up to ~45s; a turn that is
- * still `working` must be followed with get_fo_reply, never re-asked.
+ * Tools used: `ask_fo`, `get_fo_reply`, and `list_fo_conversations` (key
+ * verification only). `ask_fo` waits server-side up to ~45s; a turn that is
+ * still `working` must be followed with `get_fo_reply`, never re-asked.
  */
 
 export const FO_MCP_URL = 'https://mcp.api.wajo.ai/fo'
 const VAULT_PREFIX = 'internal.fo.'
-const ASK_TIMEOUT_MS = 75_000
 const REPLY_TIMEOUT_MS = 60_000
 const READ_TIMEOUT_MS = 30_000
 
@@ -40,6 +43,9 @@ interface StoredFoAccount {
   conversationId?: string
   updatedAt: number
 }
+
+/** Serializes vault read-modify-write cycles so in-flight turns cannot clobber rekeys or clears. */
+const withAccountLock = createMutex()
 
 function vaultKey(accountId: string): string {
   if (typeof accountId !== 'string' || !/^[\w-]{1,100}$/.test(accountId)) {
@@ -52,7 +58,17 @@ async function readAccount(accountId: string): Promise<StoredFoAccount | null> {
   const value = await getVaultSecret(vaultKey(accountId))
   if (!value) return null
   try {
-    return JSON.parse(value) as StoredFoAccount
+    const parsed = JSON.parse(value) as Partial<StoredFoAccount> | null
+    if (!parsed || typeof parsed.apiKey !== 'string' || !parsed.apiKey) return null
+    return {
+      accountId,
+      apiKey: parsed.apiKey,
+      displayName: typeof parsed.displayName === 'string' && parsed.displayName ? parsed.displayName : 'Fo',
+      ...(typeof parsed.conversationId === 'string' && parsed.conversationId
+        ? { conversationId: parsed.conversationId }
+        : {}),
+      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0
+    }
   } catch {
     return null
   }
@@ -85,11 +101,10 @@ export function __setFoToolCallerForTests(caller: ToolCaller | null): void {
   toolCallerOverride = caller
 }
 
-
 function requireToolSuccess(result: unknown): unknown {
   if (asRecord(result).isError === true) {
     // Avoid leaking provider response text into the UI or logs on failure.
-    throw new Error('Fo reported an MCP tool error')
+    throw new Error(FO_ERROR_TOOL)
   }
   return result
 }
@@ -162,86 +177,80 @@ function pickString(record: Record<string, unknown>, keys: string[]): string | u
   return undefined
 }
 
+const COMPLETE_STATUSES = new Set(['complete', 'completed', 'done', 'succeeded', 'success', 'finished'])
+const FAILED_STATUSES = new Set([
+  'failed',
+  'error',
+  'errored',
+  'cancelled',
+  'canceled',
+  'rejected',
+  'expired',
+  'timeout',
+  'timed_out'
+])
+
+function hasExplicitError(record: Record<string, unknown>): boolean {
+  if (record.ok === false || record.success === false) return true
+  const error = record.error
+  if (typeof error === 'string') return error.trim().length > 0
+  if (error && typeof error === 'object') return Object.keys(error).length > 0
+  return false
+}
+
+/**
+ * Normalize a Fo turn payload. Fails closed: explicit error payloads are
+ * failures, unknown non-terminal statuses keep polling (bounded by the
+ * adapter's overall deadline) instead of emitting progress as a final reply,
+ * and a status-less payload only completes when it actually carries a reply.
+ */
 export function parseFoTurn(payload: unknown): { status: FoTurnStatus; conversationId?: string; reply?: string } {
   const record = asRecord(payload)
-  const rawStatus = pickString(record, ['status', 'state'])?.toLowerCase()
-  const status: FoTurnStatus =
-    rawStatus === 'working' || rawStatus === 'in_progress' || rawStatus === 'pending'
-      ? 'working'
-      : rawStatus === 'failed' || rawStatus === 'error'
-        ? 'failed'
-        : 'complete'
+  const rawStatus = pickString(record, ['status', 'state'])?.trim().toLowerCase()
+  const reply = pickString(record, ['response', 'reply', 'text', 'message', 'progress'])
+  const conversationId = pickString(record, ['conversationId', 'conversation_id'])
+  let status: FoTurnStatus
+  if (hasExplicitError(record) || (rawStatus !== undefined && FAILED_STATUSES.has(rawStatus))) {
+    status = 'failed'
+  } else if (rawStatus !== undefined && COMPLETE_STATUSES.has(rawStatus)) {
+    status = 'complete'
+  } else if (rawStatus !== undefined) {
+    // Known working states (`working`, `in_progress`, `pending`, `running`,
+    // `queued`, `processing`, `waiting_approval`, …) and any unrecognized
+    // non-terminal state keep polling until the adapter's overall deadline.
+    status = 'working'
+  } else {
+    status = reply ? 'complete' : 'failed'
+  }
   return {
     status,
-    conversationId: pickString(record, ['conversationId', 'conversation_id']),
-    reply: pickString(record, ['response', 'reply', 'text', 'message', 'progress'])
+    ...(conversationId ? { conversationId } : {}),
+    ...(reply ? { reply } : {})
   }
 }
 
-export function parseFoConversations(payload: unknown): FoConversationView[] {
-  const record = asRecord(payload)
-  const list = Array.isArray(payload)
-    ? payload
-    : Array.isArray(record.conversations)
-      ? record.conversations
-      : Array.isArray(record.data)
-        ? record.data
-        : []
-  const views: FoConversationView[] = []
-  for (const item of list) {
-    const entry = asRecord(item)
-    const id = pickString(entry, ['id', 'conversationId', 'conversation_id'])
-    if (!id) continue
-    views.push({
-      id,
-      title: pickString(entry, ['title', 'name', 'summary']),
-      channel: pickString(entry, ['channel', 'source']),
-      updatedAt: pickString(entry, ['updatedAt', 'updated_at', 'lastMessageAt'])
-    })
+/**
+ * HTTP status for a failed MCP call. `StreamableHTTPError` carries the HTTP
+ * status on `error.code` (its message often omits it); JSON-RPC `McpError`
+ * codes are negative and ignored here.
+ */
+export function errorStatus(error: unknown): number {
+  if (error && typeof error === 'object' && 'code' in error) {
+    const raw = (error as { code?: unknown }).code
+    const code = typeof raw === 'number'
+      ? raw
+      : typeof raw === 'string' && /^\d{3}$/.test(raw.trim())
+        ? Number(raw.trim())
+        : Number.NaN
+    if (Number.isInteger(code) && code >= 100 && code <= 599) return code
   }
-  return views
-}
-
-export function parseFoConversation(
-  payload: unknown,
-  fallbackId: string
-): { conversation: FoConversationView; messages: FoMessageView[] } {
-  const record = asRecord(payload)
-  const conversationRecord = asRecord(record.conversation)
-  const rawMessages = Array.isArray(record.messages)
-    ? record.messages
-    : Array.isArray(record.turns)
-      ? record.turns
-      : []
-  const messages: FoMessageView[] = []
-  rawMessages.forEach((item, index) => {
-    const entry = asRecord(item)
-    const content = pickString(entry, ['content', 'text', 'message', 'response'])
-    if (!content) return
-    messages.push({
-      id: pickString(entry, ['id', 'messageId']) ?? `${fallbackId}-${index}`,
-      role: pickString(entry, ['role', 'sender', 'author']) ?? 'assistant',
-      content,
-      createdAt: pickString(entry, ['createdAt', 'created_at', 'timestamp'])
-    })
-  })
-  return {
-    conversation: {
-      id: pickString(conversationRecord, ['id', 'conversationId']) ??
-        pickString(record, ['conversationId', 'conversation_id', 'id']) ??
-        fallbackId,
-      title: pickString(conversationRecord, ['title', 'name']) ?? pickString(record, ['title']),
-      channel: pickString(conversationRecord, ['channel']) ?? pickString(record, ['channel']),
-      updatedAt: pickString(conversationRecord, ['updatedAt', 'updated_at'])
-    },
-    messages
-  }
-}
-
-function errorStatus(error: unknown): number {
   const message = error instanceof Error ? error.message : String(error)
-  if (/\b(401|403|unauthorized|forbidden)\b/i.test(message)) return 401
-  if (/\b429\b/.test(message)) return 429
+  if (/\b(401|403)\b/.test(message) || /\b(unauthorized|forbidden)\b/i.test(message)) {
+    return /\b403\b/.test(message) || /\bforbidden\b/i.test(message) ? 403 : 401
+  }
+  const httpMatch = /\bHTTP\s+(\d{3})\b/i.exec(message) ?? /\bstatus(?:\s+code)?\s+(\d{3})\b/i.exec(message)
+  if (httpMatch) return Number(httpMatch[1])
+  if (/\b429\b/.test(message) || /too many requests|rate.?limit/i.test(message)) return 429
   return 0
 }
 
@@ -251,11 +260,15 @@ function failure(error: unknown): { ok: false; status: number; message: string }
     ok: false,
     status,
     message:
-      status === 401
-        ? 'Fo rejected the API key (check the Wajo key and OG Fo plan)'
-        : error instanceof Error
-          ? error.message
-          : String(error)
+      status === 401 || status === 403
+        ? FO_ERROR_KEY_REJECTED
+        : status === 429
+          ? FO_ERROR_RATE_LIMITED
+          : status >= 500
+            ? FO_ERROR_UNAVAILABLE
+            : error instanceof Error
+              ? error.message
+              : String(error)
   }
 }
 
@@ -278,7 +291,11 @@ export async function foListAccounts(): Promise<FoAuthStatus[]> {
   return statuses.filter((status) => status.signedIn)
 }
 
-/** Verify the key against Fo first; only a working key is stored. */
+/**
+ * Verify the key against Fo first; only a working key is stored. Replacing the
+ * key with a different one resets the remembered conversation, since it belongs
+ * to the previous Wajo account.
+ */
 export async function foConfigure(
   accountId: string,
   apiKeyInput: string,
@@ -286,38 +303,64 @@ export async function foConfigure(
 ): Promise<FoAuthStatus> {
   const apiKey = validateFoApiKey(apiKeyInput)
   if (!apiKey) {
-    return { accountId, signedIn: false, detail: 'Wajo API key must start with wak_' }
+    return { accountId, signedIn: false, detail: FO_ERROR_KEY_INVALID }
   }
   try {
     await callFoTool(accountId, apiKey, 'list_fo_conversations', {}, READ_TIMEOUT_MS)
   } catch (error) {
     return { accountId, signedIn: false, detail: failure(error).message }
   }
-  const prev = await readAccount(accountId)
-  await writeAccount({
-    accountId,
-    apiKey,
-    displayName: displayName?.trim() || prev?.displayName || 'Fo',
-    conversationId: prev?.conversationId,
-    updatedAt: Date.now()
+  await withAccountLock(async () => {
+    const prev = await readAccount(accountId)
+    const sameKey = prev?.apiKey === apiKey
+    await writeAccount({
+      accountId,
+      apiKey,
+      displayName: displayName?.trim() || prev?.displayName || 'Fo',
+      ...(sameKey && prev?.conversationId ? { conversationId: prev.conversationId } : {}),
+      updatedAt: Date.now()
+    })
   })
   return foAuthStatus(accountId)
 }
 
 export async function foClearAuth(accountId: string): Promise<FoAuthStatus> {
   if (accountId === '*') {
-    for (const key of listVaultKeys(VAULT_PREFIX)) await deleteVaultSecret(key)
+    await withAccountLock(async () => {
+      for (const key of listVaultKeys(VAULT_PREFIX)) await deleteVaultSecret(key)
+    })
     return { accountId, signedIn: false }
   }
-  await deleteVaultSecret(vaultKey(accountId))
+  const key = vaultKey(accountId)
+  await withAccountLock(() => deleteVaultSecret(key))
   return { accountId, signedIn: false }
 }
 
-async function rememberConversation(account: StoredFoAccount, conversationId?: string): Promise<void> {
-  if (!conversationId || conversationId === account.conversationId) return
-  account.conversationId = conversationId
-  account.updatedAt = Date.now()
-  await writeAccount(account)
+/** Forget the remembered conversation so the next message starts a fresh Fo thread. */
+export async function foForgetConversation(accountId: string): Promise<FoAuthStatus> {
+  const key = vaultKey(accountId)
+  await withAccountLock(async () => {
+    const current = await readAccount(accountId)
+    if (!current?.conversationId) return
+    const { conversationId: _dropped, ...rest } = current
+    await setVaultSecret(key, JSON.stringify({ ...rest, updatedAt: Date.now() }))
+  })
+  return foAuthStatus(accountId)
+}
+
+/**
+ * Persist the conversation id for a completed step without ever writing back
+ * the caller's stale snapshot: re-read under the lock and only update when the
+ * account still exists with the exact key that authorized this call.
+ */
+async function rememberConversation(accountId: string, apiKeyUsed: string, conversationId?: string): Promise<void> {
+  if (!conversationId) return
+  await withAccountLock(async () => {
+    const current = await readAccount(accountId)
+    if (!current || current.apiKey !== apiKeyUsed) return
+    if (current.conversationId === conversationId) return
+    await writeAccount({ ...current, conversationId, updatedAt: Date.now() })
+  })
 }
 
 export async function foAsk(
@@ -326,7 +369,7 @@ export async function foAsk(
   opts: { conversationId?: string; newConversation?: boolean } = {}
 ): Promise<FoAskResult> {
   const account = await readAccount(accountId)
-  if (!account) return { ok: false, status: 401, message: 'Fo account not configured' }
+  if (!account) return { ok: false, status: 401, message: FO_ERROR_NOT_CONFIGURED }
   const args: Record<string, unknown> = { message: text }
   if (opts.newConversation) args.newConversation = true
   else if (opts.conversationId ?? account.conversationId) {
@@ -334,10 +377,10 @@ export async function foAsk(
   }
   try {
     const payload = extractToolPayload(
-      await callFoTool(accountId, account.apiKey, 'ask_fo', args, ASK_TIMEOUT_MS)
+      await callFoTool(accountId, account.apiKey, 'ask_fo', args, FO_ASK_TIMEOUT_MS)
     )
     const turn = parseFoTurn(payload)
-    await rememberConversation(account, turn.conversationId)
+    if (turn.status !== 'failed') await rememberConversation(accountId, account.apiKey, turn.conversationId)
     return { ok: true, ...turn }
   } catch (error) {
     return failure(error)
@@ -349,7 +392,7 @@ export async function foReply(
   opts: { conversationId?: string; waitSeconds?: number } = {}
 ): Promise<FoAskResult> {
   const account = await readAccount(accountId)
-  if (!account) return { ok: false, status: 401, message: 'Fo account not configured' }
+  if (!account) return { ok: false, status: 401, message: FO_ERROR_NOT_CONFIGURED }
   const args: Record<string, unknown> = {}
   const conversationId = opts.conversationId ?? account.conversationId
   if (conversationId) args.conversationId = conversationId
@@ -361,37 +404,8 @@ export async function foReply(
       await callFoTool(accountId, account.apiKey, 'get_fo_reply', args, REPLY_TIMEOUT_MS)
     )
     const turn = parseFoTurn(payload)
-    await rememberConversation(account, turn.conversationId)
+    if (turn.status !== 'failed') await rememberConversation(accountId, account.apiKey, turn.conversationId)
     return { ok: true, ...turn }
-  } catch (error) {
-    return failure(error)
-  }
-}
-
-export async function foListConversations(accountId: string): Promise<FoConversationsResult> {
-  const account = await readAccount(accountId)
-  if (!account) return { ok: false, status: 401, message: 'Fo account not configured' }
-  try {
-    const payload = extractToolPayload(
-      await callFoTool(accountId, account.apiKey, 'list_fo_conversations', {}, READ_TIMEOUT_MS)
-    )
-    return { ok: true, conversations: parseFoConversations(payload) }
-  } catch (error) {
-    return failure(error)
-  }
-}
-
-export async function foGetConversation(
-  accountId: string,
-  conversationId: string
-): Promise<FoConversationResult> {
-  const account = await readAccount(accountId)
-  if (!account) return { ok: false, status: 401, message: 'Fo account not configured' }
-  try {
-    const payload = extractToolPayload(
-      await callFoTool(accountId, account.apiKey, 'get_fo_conversation', { conversationId }, READ_TIMEOUT_MS)
-    )
-    return { ok: true, ...parseFoConversation(payload, conversationId) }
   } catch (error) {
     return failure(error)
   }

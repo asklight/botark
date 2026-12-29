@@ -174,7 +174,7 @@ export const PLATFORM_INSPECTORS: Record<PlatformId, PlatformInspectorSpec> = {
     displayName: 'Fo',
     protocolLabel: 'Fo MCP · mcp.api.wajo.ai/fo',
     supportsWebSession: false,
-    supportsQuickNewConversation: false,
+    supportsQuickNewConversation: true,
     tabs: [{ id: 'overview', label: 'Overview' }]
   }
 }

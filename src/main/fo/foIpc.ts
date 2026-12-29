@@ -1,19 +1,13 @@
 import { ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import { FO_CHANNELS } from '@shared/ipc'
-import type {
-  FoAskRequest,
-  FoConfigureRequest,
-  FoConversationRequest,
-  FoReplyRequest
-} from '@shared/fo'
+import type { FoAskRequest, FoConfigureRequest, FoReplyRequest } from '@shared/fo'
 import {
   foAsk,
   foAuthStatus,
   foClearAuth,
   foConfigure,
-  foGetConversation,
+  foForgetConversation,
   foListAccounts,
-  foListConversations,
   foReply
 } from './foClient'
 
@@ -39,21 +33,21 @@ export function registerFoIpc(getWindow: () => BrowserWindow | null): void {
     if (!accountId) throw new TypeError('accountId must be a string')
     return accountId
   }
-
-  handle(FO_CHANNELS.authStatus, (_event, accountId: unknown) => {
+  const rawAccountIdOf = (accountId: unknown): string => {
     if (typeof accountId !== 'string' || !accountId) throw new TypeError('accountId must be a string')
-    return foAuthStatus(accountId)
-  })
+    return accountId
+  }
+
+  handle(FO_CHANNELS.authStatus, (_event, accountId: unknown) => foAuthStatus(rawAccountIdOf(accountId)))
   handle(FO_CHANNELS.listAccounts, () => foListAccounts())
   handle(FO_CHANNELS.configure, (_event, request: FoConfigureRequest) => {
     const accountId = accountIdOf(request)
     const apiKey = typeof request?.apiKey === 'string' ? request.apiKey : ''
     return foConfigure(accountId, apiKey, request?.displayName)
   })
-  handle(FO_CHANNELS.clearAuth, (_event, accountId: unknown) => {
-    if (typeof accountId !== 'string' || !accountId) throw new TypeError('accountId must be a string')
-    return foClearAuth(accountId)
-  })
+  handle(FO_CHANNELS.clearAuth, (_event, accountId: unknown) => foClearAuth(rawAccountIdOf(accountId)))
+  handle(FO_CHANNELS.forgetConversation, (_event, accountId: unknown) =>
+    foForgetConversation(rawAccountIdOf(accountId)))
   handle(FO_CHANNELS.ask, (_event, request: FoAskRequest) => {
     const accountId = accountIdOf(request)
     const text = typeof request?.text === 'string' ? request.text : ''
@@ -69,15 +63,5 @@ export function registerFoIpc(getWindow: () => BrowserWindow | null): void {
       conversationId: request?.conversationId,
       waitSeconds: request?.waitSeconds
     })
-  })
-  handle(FO_CHANNELS.listConversations, (_event, accountId: unknown) => {
-    if (typeof accountId !== 'string' || !accountId) throw new TypeError('accountId must be a string')
-    return foListConversations(accountId)
-  })
-  handle(FO_CHANNELS.getConversation, (_event, request: FoConversationRequest) => {
-    const accountId = accountIdOf(request)
-    const conversationId = typeof request?.conversationId === 'string' ? request.conversationId : ''
-    if (!conversationId) throw new TypeError('conversationId must be a string')
-    return foGetConversation(accountId, conversationId)
   })
 }
