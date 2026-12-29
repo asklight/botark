@@ -644,7 +644,7 @@ async function confirmPublicTunnel(
             '• Runs persistently (no idle auto-shutdown); closes immediately when you click Stop, switch tunnel Off, remove an account, or quit BotArk.'
           )
         : nativeDisplayCopy(
-            '• 空闲 {0} 分钟后或点击停止、退出应用时自动关闭',
+            '• 空闲 {0} 分钟后或点击停止、退出 BotArk 时自动关闭',
             '• Closes automatically after {0} minutes of inactivity, when you click Stop, or when BotArk quits.',
             [idleMinutes]
           )

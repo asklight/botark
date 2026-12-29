@@ -26,7 +26,10 @@ const DISPATCH_TUNNEL_OPTIN_KEYS = [
   '• Switching tunnel mode Off revokes this opt-in; enabling the connector alone never opens a public tunnel.',
   'Public Cloudflare tunnel setup was canceled.',
   'This publishes a dedicated MCP connector at {0}/mcp through your own named Cloudflare Tunnel, reachable from the public internet, so you can delegate tasks from a ChatGPT / Dot private chat to your {1} allowed Grok Bot agents.\n\n',
-  'This publishes a dedicated MCP connector through a temporary public HTTPS tunnel (trycloudflare.com) reachable from the public internet so you can delegate tasks from a ChatGPT / Dot private chat to your {0} allowed Grok Bot agents.\n\n'
+  'This publishes a dedicated MCP connector through a temporary public HTTPS tunnel (trycloudflare.com) reachable from the public internet so you can delegate tasks from a ChatGPT / Dot private chat to your {0} allowed Grok Bot agents.\n\n',
+  'Enable the BotArk dispatch connector for ChatGPT / Dot?',
+  '• Only the agents you checked in Settings are reachable; each task runs in a fresh, isolated conversation.\n• Every request requires a random 256-bit Bearer token (only its hash is stored on disk).\n',
+  '• Closes automatically after {0} minutes of inactivity, when you click Stop, or when BotArk quits.'
 ] as const
 
 const DICTIONARIES: ReadonlyArray<[Locale, Record<string, string>]> = [
