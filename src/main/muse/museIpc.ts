@@ -22,6 +22,7 @@ import {
   type MuseProxyConfig,
   type MuseProxyMode
 } from './accountProxy'
+import { probeAccountPlatformConnectivity } from '../platformConnectivityProbe'
 import { rebindGrokAccountWatch } from '../grok/grokWatchManager'
 import { rebindDotAccountNetwork } from '../dot/dotClient'
 import { cancelHarkWatch } from '../hark/harkClient'
@@ -322,6 +323,16 @@ export function registerMuseIpc(): void {
       throw new TypeError('Invalid proxy config')
     }
     return testAccountProxy(accountId, config as MuseProxyConfig | undefined)
+  })
+
+  ipcMain.handle(MUSE_CHANNELS.testPlatformConnectivity, async (_event, accountId: unknown, platformId: unknown) => {
+    if (typeof accountId !== 'string' || !accountId.trim() || accountId.length > 256) {
+      throw new TypeError('Invalid accountId')
+    }
+    if (typeof platformId !== 'string' || !platformId.trim() || platformId.length > 64) {
+      throw new TypeError('Invalid platformId')
+    }
+    return probeAccountPlatformConnectivity(accountId, platformId)
   })
 
   ipcMain.handle(MUSE_CHANNELS.listProxyPool, async () => {

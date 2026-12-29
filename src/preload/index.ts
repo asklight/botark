@@ -202,6 +202,8 @@ const bridge: BotHubBridge = {
     getProxy: (accountId) => ipcRenderer.invoke(MUSE_CHANNELS.getProxy, accountId),
     setProxy: (accountId, config) => ipcRenderer.invoke(MUSE_CHANNELS.setProxy, accountId, config),
     testProxy: (accountId, config) => ipcRenderer.invoke(MUSE_CHANNELS.testProxy, accountId, config),
+    testPlatformConnectivity: (accountId, platformId) =>
+      ipcRenderer.invoke(MUSE_CHANNELS.testPlatformConnectivity, accountId, platformId),
     listProxyPool: () => ipcRenderer.invoke(MUSE_CHANNELS.listProxyPool),
     importProxyPool: (rawText, defaultMode) =>
       ipcRenderer.invoke(MUSE_CHANNELS.importProxyPool, rawText, defaultMode),

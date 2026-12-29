@@ -104,6 +104,8 @@ export const MUSE_CHANNELS = {
   getProxy: 'bothub:muse:proxy:get',
   setProxy: 'bothub:muse:proxy:set',
   testProxy: 'bothub:muse:proxy:test',
+  /** On-demand per-account platform API reachability + RTT probe (never polled). */
+  testPlatformConnectivity: 'bothub:muse:proxy:test-platform-connectivity',
   listProxyPool: 'bothub:muse:proxy-pool:list',
   importProxyPool: 'bothub:muse:proxy-pool:import',
   removeProxyPoolItem: 'bothub:muse:proxy-pool:remove',

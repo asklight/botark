@@ -219,6 +219,11 @@ export interface MuseBridge {
     accountId: string,
     config?: MuseProxyConfigInput
   ): Promise<import('./ipc').MuseProxyTestResult>
+  /** Probe the platform's canonical API through the account's saved egress (direct or proxy). */
+  testPlatformConnectivity?(
+    accountId: string,
+    platformId: string
+  ): Promise<import('./platformConnectivity').PlatformConnectivityResult>
   listProxyPool(): Promise<MuseProxyPoolItemView[]>
   importProxyPool(
     rawText: string,
