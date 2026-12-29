@@ -21,9 +21,13 @@ vi.mock('./dot/dotAuth', async (importOriginal) => ({
 
 import {
   classifyConnectivityError,
+  computeRttMs,
   DEFAULT_CONNECTIVITY_TIMEOUT_MS,
+  isManualRedirectCancellation,
+  MAX_CONCURRENT_PLATFORM_PROBES,
   PLATFORM_CONNECTIVITY_ENDPOINTS,
   probeAccountPlatformConnectivity,
+  probeAccountPlatformConnectivityDeduped,
   resolvePlatformProbeTarget,
   type ConnectivityFetch
 } from './platformConnectivityProbe'
@@ -221,7 +225,50 @@ describe('request hygiene and redirect safety', () => {
     expect(allowed.rttMs).toBe(33)
   })
 
-  it('treats Chromium opaqueredirect responses as reachable 3xx without following them', async () => {
+  it('reports a direct-egress manual-redirect rejection as a reachable 3xx with RTT (Electron net.fetch behavior)', async () => {
+    // Verified against Electron 45.7.0: `net.fetch(url, { redirect: 'manual' })`
+    // rejects with Error("Redirect was cancelled") for 3xx instead of resolving
+    // an opaqueredirect response. The redirect is never followed.
+    loadAccountProxyUrl.mockResolvedValue(undefined)
+    const fetchImpl = vi.fn<ConnectivityFetch>(async () => {
+      throw new Error('Redirect was cancelled')
+    })
+    const result = await probeAccountPlatformConnectivity('acc-direct', 'meta-muse', {
+      fetchImpl,
+      now: clock(1_000, 1_048)
+    })
+    expect(fetchImpl.mock.calls[0]![2]?.redirect).toBe('manual')
+    expect(result).toMatchObject({
+      ok: true,
+      platformId: 'meta-muse',
+      targetHost: 'muse.ai',
+      egress: 'direct',
+      rttMs: 48,
+      statusClass: '3xx'
+    })
+    expect(result.statusCode).toBeUndefined()
+    expect(result.reason).toBeUndefined()
+    expect(result.detail).toBeUndefined()
+  })
+
+  it('reports a proxy-egress 302 resolution as a reachable 3xx with RTT (undici behavior)', async () => {
+    loadAccountProxyUrl.mockResolvedValue('http://127.0.0.1:8080')
+    const fetchImpl = vi.fn<ConnectivityFetch>(async () => fakeResponse(302))
+    const result = await probeAccountPlatformConnectivity('acc-proxy', 'meta-muse', {
+      fetchImpl,
+      now: clock(500, 573)
+    })
+    expect(fetchImpl.mock.calls[0]![2]?.redirect).toBe('manual')
+    expect(result).toMatchObject({
+      ok: true,
+      egress: 'proxy',
+      rttMs: 73,
+      statusCode: 302,
+      statusClass: '3xx'
+    })
+  })
+
+  it('also accepts spec opaqueredirect responses from non-Electron fetch implementations', async () => {
     loadAccountProxyUrl.mockResolvedValue(undefined)
     const fetchImpl = vi.fn<ConnectivityFetch>(async () => fakeResponse(0, { type: 'opaqueredirect' }))
     const result = await probeAccountPlatformConnectivity('acc-1', 'gemini-web', { fetchImpl, now: clock(0, 61) })
@@ -229,6 +276,44 @@ describe('request hygiene and redirect safety', () => {
     expect(result.statusClass).toBe('3xx')
     expect(result.statusCode).toBeUndefined()
     expect(result.rttMs).toBe(61)
+  })
+
+  it('never reports a redirect cancellation as reachable when the probe timed out or was aborted', async () => {
+    vi.useFakeTimers()
+    loadAccountProxyUrl.mockResolvedValue(undefined)
+    const hangingRedirect = vi.fn<ConnectivityFetch>(
+      (_proxy, _url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('Redirect was cancelled')))
+        })
+    )
+    const pending = probeAccountPlatformConnectivity('acc-1', 'meta-muse', { fetchImpl: hangingRedirect })
+    await vi.advanceTimersByTimeAsync(DEFAULT_CONNECTIVITY_TIMEOUT_MS)
+    const timedOut = await pending
+    expect(timedOut.ok).toBe(false)
+    expect(timedOut.reason).toBe('timeout')
+
+    const controller = new AbortController()
+    const pendingAbort = probeAccountPlatformConnectivity('acc-1', 'meta-muse', {
+      fetchImpl: hangingRedirect,
+      signal: controller.signal
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    controller.abort()
+    const aborted = await pendingAbort
+    expect(aborted.ok).toBe(false)
+    expect(aborted.reason).toBe('aborted')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('does not misclassify unrelated errors that merely mention redirects', async () => {
+    loadAccountProxyUrl.mockResolvedValue(undefined)
+    const fetchImpl = vi.fn<ConnectivityFetch>(async () => {
+      throw new Error('Too many redirects while fetching https://muse.ai/')
+    })
+    const result = await probeAccountPlatformConnectivity('acc-1', 'meta-muse', { fetchImpl })
+    expect(result.ok).toBe(false)
+    expect(result.reason).toBe('network')
   })
 
   it('cancels the response body on success and on HTTP error so sockets are released', async () => {
@@ -258,6 +343,39 @@ describe('RTT measurement, timeout, and abort', () => {
 
     const b = await probeAccountPlatformConnectivity('acc-1', 'grok', { fetchImpl, now: clock(5, 5.2) })
     expect(b.rttMs).toBe(1)
+  })
+
+  it('guards non-finite clock reads so rttMs is never NaN or infinite', async () => {
+    expect(computeRttMs(Number.NaN, 10)).toBeUndefined()
+    expect(computeRttMs(0, Number.NaN)).toBeUndefined()
+    expect(computeRttMs(0, Number.POSITIVE_INFINITY)).toBeUndefined()
+    expect(computeRttMs(Number.NEGATIVE_INFINITY, 0)).toBeUndefined()
+    expect(computeRttMs(100, 40)).toBe(1)
+    expect(computeRttMs(100, 142.6)).toBe(43)
+
+    loadAccountProxyUrl.mockResolvedValue(undefined)
+    const fetchImpl = vi.fn<ConnectivityFetch>(async () => fakeResponse(200))
+    const nanResult = await probeAccountPlatformConnectivity('acc-1', 'grok', {
+      fetchImpl,
+      now: () => Number.NaN
+    })
+    expect(nanResult.ok).toBe(true)
+    expect(nanResult.rttMs).toBeUndefined()
+    expect(Number.isNaN(nanResult.rttMs as number)).toBe(false)
+
+    const infRedirect = await probeAccountPlatformConnectivity('acc-1', 'meta-muse', {
+      fetchImpl: async () => {
+        throw new Error('Redirect was cancelled')
+      },
+      now: clock(0, Number.POSITIVE_INFINITY)
+    })
+    expect(infRedirect.ok).toBe(true)
+    expect(infRedirect.statusClass).toBe('3xx')
+    expect(infRedirect.rttMs).toBeUndefined()
+
+    expect(isManualRedirectCancellation(new Error('Redirect was cancelled'))).toBe(true)
+    expect(isManualRedirectCancellation(new TypeError('fetch failed', { cause: new Error('Redirect was cancelled') }))).toBe(true)
+    expect(isManualRedirectCancellation(new Error('Too many redirects'))).toBe(false)
   })
 
   it('aborts at the strict timeout and leaves no timers behind', async () => {
@@ -432,5 +550,77 @@ describe('error classification and credential redaction', () => {
     const bare = classifyConnectivityError(new Error('dial alice:hunter2@proxy.local:1080 refused'), { viaProxy: true })
     expect(bare.detail).not.toContain('hunter2')
     expect(bare.detail).not.toContain('alice')
+  })
+})
+
+describe('in-flight dedup and concurrency cap', () => {
+  it('coalesces concurrent probes for the same account and platform into a single transport call', async () => {
+    vi.useFakeTimers()
+    loadAccountProxyUrl.mockResolvedValue('http://127.0.0.1:8080')
+    let release!: (res: Response) => void
+    const gate = new Promise<Response>((resolve) => {
+      release = resolve
+    })
+    const fetchImpl = vi.fn<ConnectivityFetch>(() => gate)
+
+    const calls = Array.from({ length: 40 }, () =>
+      probeAccountPlatformConnectivityDeduped('acc-hot', 'grok', { fetchImpl, now: clock(0, 55) })
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+
+    release(fakeResponse(200))
+    const results = await Promise.all(calls)
+    expect(results).toHaveLength(40)
+    for (const result of results) {
+      expect(result).toMatchObject({ ok: true, rttMs: 55, egress: 'proxy', targetHost: 'api2.cursor.sh' })
+    }
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+
+    // After settlement the in-flight entry clears so a later click runs a fresh probe.
+    const later = probeAccountPlatformConnectivityDeduped('acc-hot', 'grok', { fetchImpl, now: clock(0, 12) })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+    release(fakeResponse(200))
+    expect((await later).rttMs).toBe(12)
+  })
+
+  it('bounds concurrent probes across distinct accounts to MAX_CONCURRENT_PLATFORM_PROBES', async () => {
+    vi.useFakeTimers()
+    loadAccountProxyUrl.mockResolvedValue(undefined)
+    let active = 0
+    let maxActive = 0
+    const releases: Array<() => void> = []
+    const fetchImpl = vi.fn<ConnectivityFetch>(
+      () =>
+        new Promise<Response>((resolve) => {
+          active += 1
+          maxActive = Math.max(maxActive, active)
+          releases.push(() => {
+            active -= 1
+            resolve(fakeResponse(200))
+          })
+        })
+    )
+
+    const total = MAX_CONCURRENT_PLATFORM_PROBES + 3
+    const pending = Array.from({ length: total }, (_, i) =>
+      probeAccountPlatformConnectivityDeduped(`acc-${i}`, 'hark', { fetchImpl, now: clock(0, 10) })
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchImpl).toHaveBeenCalledTimes(MAX_CONCURRENT_PLATFORM_PROBES)
+    expect(maxActive).toBe(MAX_CONCURRENT_PLATFORM_PROBES)
+
+    for (let guard = 0; guard < total * 4 && releases.length > 0; guard += 1) {
+      releases.shift()!()
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    const results = await Promise.all(pending)
+    expect(results).toHaveLength(total)
+    expect(results.every((r) => r.ok)).toBe(true)
+    expect(fetchImpl).toHaveBeenCalledTimes(total)
+    expect(maxActive).toBeLessThanOrEqual(MAX_CONCURRENT_PLATFORM_PROBES)
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

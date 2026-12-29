@@ -247,6 +247,41 @@ function isCrossOriginResponse(responseUrl: string, expectedOrigin: string): boo
   }
 }
 
+const MANUAL_REDIRECT_CANCELLED_RE = /^Redirect was cancelled\.?$/i
+
+/**
+ * Electron's `net.fetch` (the direct egress path) rejects `redirect: 'manual'`
+ * 3xx responses with `Error("Redirect was cancelled")` instead of resolving an
+ * `opaqueredirect` response (same behavior `src/main/dsbot/dsBotClient.ts`
+ * works around). Matched exactly so unrelated errors are never misclassified.
+ */
+export function isManualRedirectCancellation(err: unknown): boolean {
+  let cur: unknown = err
+  for (let depth = 0; depth < 4 && cur; depth += 1) {
+    const message =
+      cur instanceof Error
+        ? cur.message
+        : typeof cur === 'object'
+          ? (cur as { message?: unknown }).message
+          : undefined
+    if (typeof message === 'string' && MANUAL_REDIRECT_CANCELLED_RE.test(message.trim())) return true
+    cur = cur instanceof Error ? cur.cause : typeof cur === 'object' ? (cur as { cause?: unknown }).cause : undefined
+  }
+  return false
+}
+
+/** Guard non-finite or backwards clock reads so `rttMs` is never `NaN` or negative. */
+export function computeRttMs(startedAt: number, endedAt: number): number | undefined {
+  if (!Number.isFinite(startedAt) || !Number.isFinite(endedAt)) return undefined
+  const delta = endedAt - startedAt
+  if (!Number.isFinite(delta)) return undefined
+  return Math.max(1, Math.round(delta))
+}
+
+function withRtt(rttMs: number | undefined): { rttMs?: number } {
+  return rttMs !== undefined ? { rttMs } : {}
+}
+
 /**
  * Probe whether `accountId`'s egress reaches `platformId`'s canonical API
  * endpoint, and measure the round-trip time. Never throws for network/proxy
@@ -339,6 +374,20 @@ export async function probeAccountPlatformConnectivity(
         signal: controller.signal
       })
     } catch (err) {
+      // Direct egress (`electron.net.fetch`) rejects a non-followed 3xx with
+      // "Redirect was cancelled"; the platform edge still answered, so report a
+      // reachable 3xx with the measured RTT. The redirect was never followed.
+      if (!timedOut && !callerAborted && isManualRedirectCancellation(err)) {
+        return {
+          ok: true,
+          platformId: resolvedPlatform,
+          targetHost: target.host,
+          egress,
+          ...withRtt(computeRttMs(startedAt, now())),
+          statusClass: '3xx',
+          checkedAt: nowEpoch()
+        }
+      }
       const classified = classifyConnectivityError(err, {
         viaProxy: egress === 'proxy',
         timedOut,
@@ -354,7 +403,7 @@ export async function probeAccountPlatformConnectivity(
         checkedAt: nowEpoch()
       }
     }
-    const rttMs = Math.max(1, Math.round(now() - startedAt))
+    const rttMs = computeRttMs(startedAt, now())
 
     if (isCrossOriginResponse(response.url, target.origin)) {
       return {
@@ -362,21 +411,21 @@ export async function probeAccountPlatformConnectivity(
         platformId: resolvedPlatform,
         targetHost: target.host,
         egress,
-        rttMs,
+        ...withRtt(rttMs),
         reason: 'redirect_blocked',
         checkedAt: nowEpoch()
       }
     }
 
-    // Chromium's `net.fetch` reports a non-followed redirect as an opaque
-    // response with status 0; the round trip to the platform still succeeded.
+    // Spec-compliant non-Electron fetch implementations report a non-followed
+    // redirect as an opaque response with status 0; the round trip succeeded.
     if (response.type === 'opaqueredirect') {
       return {
         ok: true,
         platformId: resolvedPlatform,
         targetHost: target.host,
         egress,
-        rttMs,
+        ...withRtt(rttMs),
         statusClass: '3xx',
         checkedAt: nowEpoch()
       }
@@ -390,7 +439,7 @@ export async function probeAccountPlatformConnectivity(
         platformId: resolvedPlatform,
         targetHost: target.host,
         egress,
-        rttMs,
+        ...withRtt(rttMs),
         statusCode: status,
         reason: 'proxy_auth',
         checkedAt: nowEpoch()
@@ -402,7 +451,7 @@ export async function probeAccountPlatformConnectivity(
         platformId: resolvedPlatform,
         targetHost: target.host,
         egress,
-        rttMs,
+        ...withRtt(rttMs),
         statusCode: status,
         reason: 'network',
         checkedAt: nowEpoch()
@@ -416,7 +465,7 @@ export async function probeAccountPlatformConnectivity(
       platformId: resolvedPlatform,
       targetHost: target.host,
       egress,
-      rttMs,
+      ...withRtt(rttMs),
       statusCode: status,
       statusClass,
       ...(ok ? {} : { reason: 'http_error' as const }),
@@ -427,4 +476,52 @@ export async function probeAccountPlatformConnectivity(
     opts.signal?.removeEventListener('abort', onCallerAbort)
     await response?.body?.cancel().catch(() => undefined)
   }
+}
+
+/** Matches `testProxyPoolItems`' bounded concurrency so probes cannot exhaust sockets. */
+export const MAX_CONCURRENT_PLATFORM_PROBES = 5
+
+let activeProbes = 0
+const probeSlotWaiters: Array<() => void> = []
+const inFlightProbes = new Map<string, Promise<PlatformConnectivityResult>>()
+
+async function acquireProbeSlot(): Promise<() => void> {
+  if (activeProbes >= MAX_CONCURRENT_PLATFORM_PROBES) {
+    await new Promise<void>((resolve) => probeSlotWaiters.push(resolve))
+  }
+  activeProbes += 1
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    activeProbes -= 1
+    probeSlotWaiters.shift()?.()
+  }
+}
+
+/**
+ * IPC entry point: coalesces concurrent probes for the same `(accountId,
+ * platformId)` into one transport call and bounds total concurrent probes
+ * across accounts to `MAX_CONCURRENT_PLATFORM_PROBES`.
+ */
+export function probeAccountPlatformConnectivityDeduped(
+  accountId: string,
+  platformId: string,
+  opts: PlatformConnectivityProbeOptions = {}
+): Promise<PlatformConnectivityResult> {
+  const key = `${accountId}\u0000${platformId}`
+  const existing = inFlightProbes.get(key)
+  if (existing) return existing
+  const pending = (async () => {
+    const release = await acquireProbeSlot()
+    try {
+      return await probeAccountPlatformConnectivity(accountId, platformId, opts)
+    } finally {
+      release()
+    }
+  })().finally(() => {
+    inFlightProbes.delete(key)
+  })
+  inFlightProbes.set(key, pending)
+  return pending
 }

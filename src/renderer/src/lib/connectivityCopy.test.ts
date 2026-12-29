@@ -121,6 +121,27 @@ describe('connectivity copy formatting', () => {
     )
   })
 
+  it('formats a direct-egress manual-redirect 3xx result as a localized reachable summary', () => {
+    const directRedirect: PlatformConnectivityResult = {
+      ok: true,
+      platformId: 'meta-muse',
+      targetHost: 'muse.ai',
+      egress: 'direct',
+      rttMs: 48,
+      statusClass: '3xx',
+      checkedAt: 1_700_000_000_000
+    }
+    expect(formatConnectivitySummary(directRedirect, tFor('en'))).toBe('Reachable · 48 ms · HTTP 3xx · direct · muse.ai')
+    expect(formatConnectivityBadge(directRedirect, tFor('en'))).toBe('48 ms')
+    for (const locale of LOCALES) {
+      const summary = formatConnectivitySummary(directRedirect, tFor(locale))
+      expect(summary, `${locale} reachable`).toContain(translate(locale, 'connectivity.reachable'))
+      expect(summary, `${locale} rtt`).toContain('48 ms')
+      expect(summary, `${locale} statusClass`).toContain('HTTP 3xx')
+      expect(summary, `${locale} no raw electron error`).not.toContain('Redirect was cancelled')
+    }
+  })
+
   it('shows the already-redacted detail for generic network errors', () => {
     const failed: PlatformConnectivityResult = {
       ok: false,

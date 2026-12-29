@@ -22,18 +22,39 @@ import {
   type MuseProxyConfig,
   type MuseProxyMode
 } from './accountProxy'
-import { probeAccountPlatformConnectivity } from '../platformConnectivityProbe'
+import { probeAccountPlatformConnectivityDeduped } from '../platformConnectivityProbe'
 import { rebindGrokAccountWatch } from '../grok/grokWatchManager'
 import { rebindDotAccountNetwork } from '../dot/dotClient'
 import { cancelHarkWatch } from '../hark/harkClient'
 
 const managers = new Map<number, MuseSessionManager>()
+const windows = new Map<number, BrowserWindow>()
 
 export function disposeAllMuseManagers(): void {
   for (const mgr of managers.values()) {
     mgr.destroyAll()
   }
   managers.clear()
+  windows.clear()
+}
+
+/**
+ * Repo-standard main-frame guard (matches geminiIpc / qwenIpc / todayIpc /
+ * dsBotIpc): only the primary desktop window's main frame may invoke.
+ */
+function assertMainFrameSender(event: IpcMainInvokeEvent | undefined): void {
+  const senderId = (event?.sender as { id?: unknown } | undefined)?.id
+  const win = typeof senderId === 'number' ? windows.get(senderId) : undefined
+  if (
+    !event ||
+    !win ||
+    win.isDestroyed() ||
+    !event.senderFrame ||
+    event.sender !== win.webContents ||
+    event.senderFrame !== win.webContents.mainFrame
+  ) {
+    throw new Error('Desktop window required')
+  }
 }
 
 function rebindNonMuseAccountStreams(accountId: string): void {
@@ -53,8 +74,10 @@ export function attachMuseSessionManager(window: BrowserWindow, views: WebConten
   // TypeError: Object has been destroyed (seen on app quit).
   const senderId = window.webContents.id
   managers.set(senderId, manager)
+  windows.set(senderId, window)
   window.on('closed', () => {
     managers.delete(senderId)
+    windows.delete(senderId)
     manager.destroyAll()
   })
 
@@ -325,14 +348,15 @@ export function registerMuseIpc(): void {
     return testAccountProxy(accountId, config as MuseProxyConfig | undefined)
   })
 
-  ipcMain.handle(MUSE_CHANNELS.testPlatformConnectivity, async (_event, accountId: unknown, platformId: unknown) => {
+  ipcMain.handle(MUSE_CHANNELS.testPlatformConnectivity, async (event, accountId: unknown, platformId: unknown) => {
+    assertMainFrameSender(event)
     if (typeof accountId !== 'string' || !accountId.trim() || accountId.length > 256) {
       throw new TypeError('Invalid accountId')
     }
     if (typeof platformId !== 'string' || !platformId.trim() || platformId.length > 64) {
       throw new TypeError('Invalid platformId')
     }
-    return probeAccountPlatformConnectivity(accountId, platformId)
+    return probeAccountPlatformConnectivityDeduped(accountId, platformId)
   })
 
   ipcMain.handle(MUSE_CHANNELS.listProxyPool, async () => {
