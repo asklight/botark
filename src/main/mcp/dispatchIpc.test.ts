@@ -1,5 +1,5 @@
 import { createServer } from 'node:http'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -344,6 +344,49 @@ describe('dispatch MCP IPC controller', () => {
     expect(opted.config.tunnelMode).toBe('quick')
     expect(opted.config.publicTunnelOptIn).toBe(true)
     expect(opted.config.legacyQuickTunnelNotice).toBeUndefined()
+  })
+
+  it('persists dismissLegacyTunnelNotice across reloads without changing tunnel mode, opt-in, or starting a tunnel', async () => {
+    await writeFile(
+      join(tempDir, 'botark-dispatch-mcp.json'),
+      JSON.stringify({
+        tunnelMode: 'quick',
+        allowedTargets: [{ accountId: 'acc-1', agentId: 'agent-1' }]
+      }),
+      'utf8'
+    )
+    resetDispatchMcpForTests()
+    setDispatchTunnelEnabled(true)
+
+    const loaded = await ipc({ op: 'getState' })
+    expect(loaded.config.tunnelMode).toBe('off')
+    expect(loaded.config.publicTunnelOptIn).toBe(false)
+    expect(loaded.config.legacyQuickTunnelNotice).toBe(true)
+
+    // Same main-frame guard as every other dispatch IPC op.
+    await expect(
+      ipc({ op: 'dismissLegacyTunnelNotice' }, { sender: {}, senderFrame: sender.mainFrame })
+    ).rejects.toThrow('Desktop window required')
+
+    const dismissed = await ipc({ op: 'dismissLegacyTunnelNotice' })
+    expect(dismissed.config.legacyQuickTunnelNotice).toBeUndefined()
+    expect(dismissed.config.tunnelMode).toBe('off')
+    expect(dismissed.config.publicTunnelOptIn).toBe(false)
+    expect(dismissed.runtime.running).toBe(false)
+    expect(mocks.confirm).not.toHaveBeenCalled()
+    expect(mocks.startTunnel).not.toHaveBeenCalled()
+
+    const onDisk = JSON.parse(await readFile(join(tempDir, 'botark-dispatch-mcp.json'), 'utf8')) as Record<string, unknown>
+    expect(onDisk['tunnelMode']).toBe('off')
+    expect(onDisk['publicTunnelOptIn']).toBe(false)
+    expect(onDisk['legacyQuickTunnelNotice']).toBe(false)
+
+    // Reopening Settings (or restarting) reloads from disk and stays dismissed.
+    resetDispatchMcpForTests()
+    const reloaded = await ipc({ op: 'getState' })
+    expect(reloaded.config.legacyQuickTunnelNotice).toBeUndefined()
+    expect(reloaded.config.tunnelMode).toBe('off')
+    expect(reloaded.config.publicTunnelOptIn).toBe(false)
   })
 
   it('keeps headless autostart loopback-only unless BOTARK_DISPATCH_TUNNEL=1 is explicitly set, even after UI opt-in', async () => {

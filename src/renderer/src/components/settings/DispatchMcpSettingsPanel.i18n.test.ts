@@ -1,12 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { CA } from '@shared/i18n.ca'
 import { ES } from '@shared/i18n.es'
 import { JA } from '@shared/i18n.ja'
 import { KO } from '@shared/i18n.ko'
-import { desktopNotice } from '@/lib/desktopCopy'
 import { translate } from '@/lib/i18n'
 import { ZH } from '@/lib/i18n.zh'
-import { usePrefsStore, type Locale } from '@/store/prefsStore'
+import type { Locale } from '@/store/prefsStore'
 
 const DISPATCH_TUNNEL_OPTIN_KEYS = [
   'Tunnel is off. Enabling the connector listens on 127.0.0.1 only; switching to Off immediately stops any running tunnel.',
@@ -24,7 +23,6 @@ const DISPATCH_TUNNEL_OPTIN_KEYS = [
   '• Every request still requires your random 256-bit Bearer token (only its hash is stored on disk), and only your allowlisted agents and category approval policies apply.\n',
   '• The tunnel closes automatically after {0} minutes of inactivity, or immediately when you click Stop connector, switch tunnel mode Off, or quit BotArk.\n',
   '• Switching tunnel mode Off revokes this opt-in; enabling the connector alone never opens a public tunnel.',
-  'Public Cloudflare tunnel setup was canceled.',
   'This publishes a dedicated MCP connector at {0}/mcp through your own named Cloudflare Tunnel, reachable from the public internet, so you can delegate tasks from a ChatGPT / Dot private chat to your {1} allowed Grok Bot agents.\n\n',
   'This publishes a dedicated MCP connector through a temporary public HTTPS tunnel (trycloudflare.com) reachable from the public internet so you can delegate tasks from a ChatGPT / Dot private chat to your {0} allowed Grok Bot agents.\n\n',
   'Enable the BotArk dispatch connector for ChatGPT / Dot?',
@@ -69,12 +67,6 @@ function hasLoneSurrogate(text: string): boolean {
 }
 
 describe('Dispatch MCP tunnel opt-in i18n parity (6 locales)', () => {
-  const originalLocale = usePrefsStore.getState().locale
-
-  afterEach(() => {
-    usePrefsStore.setState({ locale: originalLocale })
-  })
-
   it('translates every new and changed tunnel opt-in key across zh, ja, es, ko, and ca with clean Unicode', () => {
     for (const [locale, dict] of DICTIONARIES) {
       for (const key of DISPATCH_TUNNEL_OPTIN_KEYS) {
@@ -118,16 +110,6 @@ describe('Dispatch MCP tunnel opt-in i18n parity (6 locales)', () => {
       for (const key of DISPATCH_TUNNEL_OPTIN_KEYS) {
         expect(translate(locale, key), `${locale} translate ${key}`).toBe(dict ? dict[key] : key)
       }
-    }
-  })
-
-  it('routes the public tunnel cancellation notice through desktopNotice in every locale', () => {
-    const zhNotice = '已取消开启公网 Cloudflare 隧道。'
-    const enKey = 'Public Cloudflare tunnel setup was canceled.'
-    for (const locale of ALL_LOCALES) {
-      usePrefsStore.setState({ locale })
-      const expected = locale === 'zh' ? zhNotice : locale === 'en' ? enKey : DICTIONARIES.find(([id]) => id === locale)![1][enKey]
-      expect(desktopNotice(zhNotice), `${locale} desktopNotice`).toBe(expected)
     }
   })
 })

@@ -2798,7 +2798,6 @@ export const ES: Record<string, string> = {
   "• Every request still requires your random 256-bit Bearer token (only its hash is stored on disk), and only your allowlisted agents and category approval policies apply.\n": "• Cada solicitud sigue requiriendo tu token Bearer aleatorio de 256 bits (en disco solo se guarda su hash), y solo se aplican tus agentes permitidos y las políticas de aprobación por categoría.\n",
   "• The tunnel closes automatically after {0} minutes of inactivity, or immediately when you click Stop connector, switch tunnel mode Off, or quit BotArk.\n": "• El túnel se cierra automáticamente tras {0} minutos de inactividad, o de inmediato al hacer clic en Detener conector, cambiar el modo de túnel a Desactivado o salir de BotArk.\n",
   "• Switching tunnel mode Off revokes this opt-in; enabling the connector alone never opens a public tunnel.": "• Cambiar el modo de túnel a Desactivado revoca esta autorización; activar el conector por sí solo nunca abre un túnel público.",
-  "Public Cloudflare tunnel setup was canceled.": "Se canceló la configuración del túnel público de Cloudflare.",
   "Public hostname (your domain)": "Nombre de host público (tu dominio)",
   "Cloudflare Tunnel token": "Token de Cloudflare Tunnel",
   "Saved in OS keychain — paste a new token to replace it": "Guardado en el llavero del sistema; pega un nuevo token para sustituirlo",

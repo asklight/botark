@@ -2926,7 +2926,6 @@ export const KO: Record<string, string> = {
   "• Every request still requires your random 256-bit Bearer token (only its hash is stored on disk), and only your allowlisted agents and category approval policies apply.\n": "• 모든 요청에는 여전히 무작위 256비트 Bearer 토큰(디스크에는 해시만 저장)이 필요하며, 허용된 에이전트와 카테고리별 승인 정책만 적용돼요.\n",
   "• The tunnel closes automatically after {0} minutes of inactivity, or immediately when you click Stop connector, switch tunnel mode Off, or quit BotArk.\n": "• {0}분 동안 사용하지 않거나 커넥터 중지를 클릭하거나 터널 모드를 끄기로 전환하거나 BotArk를 종료하면 터널이 자동으로 닫혀요.\n",
   "• Switching tunnel mode Off revokes this opt-in; enabling the connector alone never opens a public tunnel.": "• 터널 모드를 끄기로 전환하면 이 동의가 취소돼요. 커넥터를 켜는 것만으로는 공개 터널이 열리지 않아요.",
-  "Public Cloudflare tunnel setup was canceled.": "공개 Cloudflare 터널 설정이 취소되었어요.",
   "Public hostname (your domain)": "공개 호스트명(내 도메인)",
   "Cloudflare Tunnel token": "Cloudflare Tunnel 토큰",
   "Saved in OS keychain — paste a new token to replace it": "OS 키체인에 저장됨 — 새 토큰을 붙여넣으면 바뀌어요",

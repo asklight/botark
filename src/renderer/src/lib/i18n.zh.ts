@@ -1286,7 +1286,6 @@ export const ZH: Record<string, string> = {
   "• Every request still requires your random 256-bit Bearer token (only its hash is stored on disk), and only your allowlisted agents and category approval policies apply.\n": "• 每个请求仍必须携带随机 256 位 Bearer Token（本地仅存哈希），且仅可访问你允许的智能体并遵守类别审批策略。\n",
   "• The tunnel closes automatically after {0} minutes of inactivity, or immediately when you click Stop connector, switch tunnel mode Off, or quit BotArk.\n": "• 空闲 {0} 分钟后，或点击停止连接器、切换为关闭、退出 BotArk 时自动关闭。\n",
   "• Switching tunnel mode Off revokes this opt-in; enabling the connector alone never opens a public tunnel.": "• 切换为“关闭”会撤销此授权；仅开启连接器本身绝不会自动打开公网隧道。",
-  "Public Cloudflare tunnel setup was canceled.": "已取消开启公网 Cloudflare 隧道。",
   "This publishes a dedicated MCP connector through a temporary public HTTPS tunnel (trycloudflare.com) reachable from the public internet so you can delegate tasks from a ChatGPT / Dot private chat to your {0} allowed Grok Bot agents.\n\n": "开启后将通过临时公网 HTTPS 隧道（trycloudflare.com）发布一个可从公共互联网访问的专用 MCP 连接器，供你在 ChatGPT / Dot 私聊中把任务委派给已授权的 {0} 个 Grok Bot 智能体。\n\n",
   "Public hostname (your domain)": "公网域名（你的域名）",
   "Cloudflare Tunnel token": "Cloudflare Tunnel 令牌",

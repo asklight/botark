@@ -161,6 +161,59 @@ export async function rebuildBlockMap(exePath: string, blockMapPath: string): Pr
   return info
 }
 
+interface LatestYmlFileEntry {
+  url?: unknown
+  sha512?: unknown
+  size?: unknown
+}
+
+interface LatestYmlDocument {
+  version?: unknown
+  files?: unknown
+  path?: unknown
+  sha512?: unknown
+  releaseDate?: unknown
+}
+
+interface ValidatedLatestYml {
+  doc: LatestYmlDocument & { version: string; files: LatestYmlFileEntry[] }
+  matchingEntries: LatestYmlFileEntry[]
+}
+
+function readLatestYmlForUpdate(latestYmlPath: string, installerFileName: string): ValidatedLatestYml {
+  let parsed: unknown
+  try {
+    parsed = parseYaml(readFileSync(latestYmlPath, 'utf8'))
+  } catch (err) {
+    throw new Error(`Invalid latest.yml YAML in ${latestYmlPath}: ${err instanceof Error ? err.message : String(err)}`)
+  }
+  const doc = parsed as LatestYmlDocument | null
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc) || typeof doc.version !== 'string' || !Array.isArray(doc.files)) {
+    throw new Error(`Unexpected latest.yml structure in ${latestYmlPath}`)
+  }
+  const matchingEntries = (doc.files as LatestYmlFileEntry[]).filter(
+    (entry) => Boolean(entry) && typeof entry === 'object' && entry.url === installerFileName
+  )
+  if (matchingEntries.length === 0) {
+    throw new Error(`latest.yml has no files[] entry for ${installerFileName}`)
+  }
+  if (typeof doc.path === 'string' && doc.path !== installerFileName) {
+    throw new Error(`latest.yml top-level path '${doc.path}' does not match ${installerFileName}`)
+  }
+  return {
+    doc: doc as LatestYmlDocument & { version: string; files: LatestYmlFileEntry[] },
+    matchingEntries
+  }
+}
+
+/**
+ * Parse `latest.yml` and verify it can be updated for `installerFileName`
+ * without writing anything, so callers can fail closed before touching `release/`.
+ */
+export function validateLatestYml(latestYmlPath: string, installerFileName: string): void {
+  readLatestYmlForUpdate(latestYmlPath, installerFileName)
+}
+
 /**
  * Rewrite `latest.yml` so `files[].sha512`, `files[].size`, the legacy
  * top-level `sha512`, and `releaseDate` match the signed NSIS installer.
@@ -173,35 +226,18 @@ export function updateLatestYml(
   size: number,
   releaseDate: string = new Date().toISOString()
 ): LatestYmlUpdate {
-  const doc = parseYaml(readFileSync(latestYmlPath, 'utf8')) as {
-    version?: unknown
-    files?: Array<{ url?: unknown; sha512?: unknown; size?: unknown }>
-    path?: unknown
-    sha512?: unknown
-    releaseDate?: unknown
-  } | null
-  if (!doc || typeof doc !== 'object' || typeof doc.version !== 'string' || !Array.isArray(doc.files)) {
-    throw new Error(`Unexpected latest.yml structure in ${latestYmlPath}`)
-  }
   if (typeof sha512 !== 'string' || sha512.length === 0 || !Number.isInteger(size) || size <= 0) {
     throw new Error(`Invalid sha512/size for ${installerFileName}`)
   }
+  const { doc, matchingEntries } = readLatestYmlForUpdate(latestYmlPath, installerFileName)
 
-  let updatedEntries = 0
-  for (const entry of doc.files) {
-    if (entry && typeof entry === 'object' && entry.url === installerFileName) {
-      entry.sha512 = sha512
-      entry.size = size
-      updatedEntries++
-    }
+  for (const entry of matchingEntries) {
+    entry.sha512 = sha512
+    entry.size = size
   }
-  if (updatedEntries === 0) {
-    throw new Error(`latest.yml has no files[] entry for ${installerFileName}`)
-  }
+  const updatedEntries = matchingEntries.length
   if (doc.path === installerFileName) {
     doc.sha512 = sha512
-  } else if (typeof doc.path === 'string') {
-    throw new Error(`latest.yml top-level path '${doc.path}' does not match ${installerFileName}`)
   }
   // electron-builder single-quotes releaseDate; without quotes js-yaml (used by
   // electron-updater) parses an ISO timestamp into a Date instead of a string.
@@ -231,6 +267,11 @@ export async function finalizeSignedWindowsRelease(
   const names = expectedWindowsArtifactNames(options.version)
   assertFilesPresent(options.releaseDir, [names.setupExe, names.portableExe, names.setupBlockmap, names.latestYml])
 
+  const latestYmlPath = join(options.releaseDir, names.latestYml)
+  // Validate latest.yml before replacing executables or rebuilding the blockmap
+  // so a malformed manifest never leaves releaseDir half-mutated.
+  validateLatestYml(latestYmlPath, names.setupExe)
+
   const signedExecutables = replaceWithSignedExecutables(options.signedDir, options.releaseDir, [
     names.setupExe,
     names.portableExe
@@ -241,7 +282,7 @@ export async function finalizeSignedWindowsRelease(
   const blockmap = await rebuildBlockMap(setupPath, blockMapPath)
   const sha512 = await hashFileSha512Base64(setupPath)
   const latestYml = updateLatestYml(
-    join(options.releaseDir, names.latestYml),
+    latestYmlPath,
     names.setupExe,
     sha512,
     statSync(setupPath).size,

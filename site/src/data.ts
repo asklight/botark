@@ -21,9 +21,7 @@ export const RELEASE_URLS = {
   discussions: 'https://github.com/qybaihe/botark/discussions',
   privacy: 'https://github.com/qybaihe/botark/blob/main/PRIVACY.md',
   contributors: 'https://github.com/qybaihe/botark/graphs/contributors',
-  maintainer: 'https://github.com/qybaihe',
-  signingDoc: 'https://github.com/qybaihe/botark/blob/main/docs/release-signing.md',
-  codeSigningPolicy: 'https://github.com/qybaihe/botark#code-signing-policy'
+  maintainer: 'https://github.com/qybaihe'
 } as const
 
 export const PLATFORM_ICONS: Record<PlatformKey, string> = {

@@ -2924,7 +2924,6 @@ export const JA: Record<string, string> = {
   "• Every request still requires your random 256-bit Bearer token (only its hash is stored on disk), and only your allowlisted agents and category approval policies apply.\n": "• すべてのリクエストで引き続きランダムな 256 ビット Bearer トークン（ディスクにはハッシュのみ保存）が必要で、許可リストのエージェントとカテゴリ別承認ポリシーのみが適用されます。\n",
   "• The tunnel closes automatically after {0} minutes of inactivity, or immediately when you click Stop connector, switch tunnel mode Off, or quit BotArk.\n": "• {0} 分間操作がない場合、または「コネクタを停止」のクリック、トンネルモードのオフへの切り替え、BotArk の終了時に自動的に閉じます。\n",
   "• Switching tunnel mode Off revokes this opt-in; enabling the connector alone never opens a public tunnel.": "• トンネルモードをオフに切り替えるとこのオプトインは取り消されます。コネクタを有効にするだけで公開トンネルが開くことはありません。",
-  "Public Cloudflare tunnel setup was canceled.": "公開 Cloudflare トンネルの設定がキャンセルされました。",
   "Public hostname (your domain)": "公開ホスト名（独自ドメイン）",
   "Cloudflare Tunnel token": "Cloudflare Tunnel トークン",
   "Saved in OS keychain — paste a new token to replace it": "OS キーチェーンに保存済み — 新しいトークンを貼り付けると置き換えます",
