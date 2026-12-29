@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -274,6 +274,41 @@ describe('finalizeSignedWindowsRelease', () => {
     await expect(finalizeSignedWindowsRelease({ releaseDir, signedDir, version: VERSION })).rejects.toThrow(
       /Missing expected file\(s\).*latest\.yml/
     )
+  })
+
+  it.each([
+    ['malformed YAML', 'version: [unterminated\nfiles:\n  - url: BotArk-Setup-0.31.0-x64.exe\n', /Invalid latest\.yml YAML/],
+    ['missing files[] entry', sampleLatestYml('0.30.0'), /no files\[\] entry/],
+    [
+      'mismatched top-level path',
+      sampleLatestYml().replace(`path: ${NAMES.setupExe}`, 'path: Other-Setup.exe'),
+      /top-level path/
+    ]
+  ])('leaves release/ untouched when latest.yml is invalid (%s)', async (_label, invalidYml, expected) => {
+    const releaseDir = join(root, 'release')
+    const signedDir = join(root, 'signed')
+    const { unsignedSetup, unsignedPortable } = writeFakeRelease(releaseDir)
+    await rebuildBlockMap(join(releaseDir, NAMES.setupExe), join(releaseDir, NAMES.setupBlockmap))
+    writeFileSync(join(releaseDir, NAMES.latestYml), invalidYml, 'utf8')
+
+    mkdirSync(signedDir)
+    writeFileSync(join(signedDir, NAMES.setupExe), fakeSign(unsignedSetup))
+    writeFileSync(join(signedDir, NAMES.portableExe), fakeSign(unsignedPortable))
+
+    const before = Object.fromEntries(
+      readdirSync(releaseDir)
+        .sort()
+        .map((name) => [name, readFileSync(join(releaseDir, name))])
+    )
+
+    await expect(finalizeSignedWindowsRelease({ releaseDir, signedDir, version: VERSION })).rejects.toThrow(expected)
+
+    expect(readdirSync(releaseDir).sort()).toEqual(Object.keys(before))
+    for (const [name, bytes] of Object.entries(before)) {
+      expect(readFileSync(join(releaseDir, name))).toEqual(bytes)
+    }
+    expect(readFileSync(join(releaseDir, NAMES.setupExe))).toEqual(unsignedSetup)
+    expect(readFileSync(join(releaseDir, NAMES.portableExe))).toEqual(unsignedPortable)
   })
 })
 

@@ -109,9 +109,10 @@ Authenticode signing appends a `WIN_CERTIFICATE` table to the `.exe`, changing b
 
 [`scripts/signpath-finalize-windows.mjs`](../scripts/signpath-finalize-windows.mjs) (logic and unit tests in [`src/main/windowsReleaseManifest.ts`](../src/main/windowsReleaseManifest.ts)) runs after signing and:
 
-1. Verifies SignPath returned exactly the expected two `.exe` files and atomically replaces the unsigned copies in `release/`.
-2. Rebuilds `BotArk-Setup-<version>-x64.exe.blockmap` with `electron-builder`'s own gzip v2 Rabin blockmap builder and verifies its block sizes sum to the signed file size.
-3. Rewrites `latest.yml` (`files[].sha512`, `files[].size`, top-level `sha512`, and `releaseDate`) to match the signed installer.
+1. Validates `latest.yml` up front (parses as YAML, has a matching `files[]` entry, and any top-level `path` matches the installer) so a malformed manifest fails closed before anything in `release/` is modified.
+2. Verifies SignPath returned exactly the expected two `.exe` files and atomically replaces the unsigned copies in `release/`.
+3. Rebuilds `BotArk-Setup-<version>-x64.exe.blockmap` with `electron-builder`'s own gzip v2 Rabin blockmap builder and verifies its block sizes sum to the signed file size.
+4. Rewrites `latest.yml` (`files[].sha512`, `files[].size`, top-level `sha512`, and `releaseDate`) to match the signed installer.
 
 `BotArk-Portable-<version>-x64.exe` has no `.blockmap` and is not referenced by `latest.yml`.
 

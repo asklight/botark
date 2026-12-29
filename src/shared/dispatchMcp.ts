@@ -248,6 +248,7 @@ export type DispatchMcpRequest =
   | { op: 'decideMiniAppApproval'; decisionId: string; optionId: string }
   | { op: 'purgeMiniApps' }
   | { op: 'setTunnelMode'; mode: DispatchTunnelMode }
+  | { op: 'dismissLegacyTunnelNotice' }
   | { op: 'setNamedTunnelConfig'; publicUrl: string; tunnelToken?: string; clearToken?: boolean; persistent?: boolean }
   | { op: 'setCloudflareAccess'; enabled: boolean; teamDomain: string; audience: string }
   | { op: 'setTailscaleConfig'; serveHttps?: boolean; httpsPort?: number }
