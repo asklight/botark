@@ -1328,14 +1328,6 @@ export function registerDispatchMcpIpc(owner: () => BrowserWindow | null): void 
           return withTailscaleStatus({ error: 'Invalid tunnel mode.' })
         }
         if (mode === 'quick' && !config().publicTunnelOptIn) {
-          if (!win) {
-            return withTailscaleStatus({
-              error: nativeDisplayCopy(
-                '已取消开启公网 Cloudflare 隧道。',
-                'Public Cloudflare tunnel setup was canceled.'
-              )
-            })
-          }
           const approved = await confirmQuickTunnelOptIn(win)
           if (!approved) {
             return withTailscaleStatus()
@@ -1351,6 +1343,13 @@ export function registerDispatchMcpIpc(owner: () => BrowserWindow | null): void 
           legacyQuickTunnelNotice: false
         })
         return withTailscaleStatus()
+      }
+      case 'dismissLegacyTunnelNotice': {
+        const cfg = config()
+        if (cfg.legacyQuickTunnelNotice) {
+          persist({ ...cfg, legacyQuickTunnelNotice: false })
+        }
+        return stateView()
       }
       case 'setNamedTunnelConfig': {
         let publicUrl: string

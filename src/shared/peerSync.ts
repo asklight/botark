@@ -27,7 +27,9 @@ export const PEER_SYNC_CHANNELS = {
   setRelay: 'bothub:peer-sync:set-relay',
   clearRelay: 'bothub:peer-sync:clear-relay',
   stateChanged: 'bothub:peer-sync:state-changed',
-  inbound: 'bothub:peer-sync:inbound'
+  inbound: 'bothub:peer-sync:inbound',
+  inviteLink: 'bothub:peer-sync:invite-link',
+  inviteLinkReady: 'bothub:peer-sync:invite-link-ready'
 } as const
 
 export interface PeerTranscriptEntry {
@@ -163,6 +165,17 @@ export interface PeerInbound {
   at: number
 }
 
+/**
+ * A validated `botark://peer-invite` deep link delivered to the renderer for review.
+ * Pre-fills the pairing dialog only; it never starts PeerSync, dials, or accepts a peer.
+ */
+export interface PeerInviteLinkEvent {
+  token: string
+  peerId: string
+  label?: string
+  expiresAt: number
+}
+
 export interface PeerIsolatedBotCatalog {
   supported: ReadonlyArray<{
     platformId: string
@@ -207,4 +220,6 @@ export interface PeerSyncBridge {
   clearRelay(): Promise<PeerSyncStateView>
   onStateChanged(listener: (state: PeerSyncStateView) => void): () => void
   onInbound(listener: (message: PeerInbound) => void): () => void
+  /** Subscribe to validated `botark://peer-invite` deep links. Signals readiness so queued links flush once. */
+  onInviteLink?(listener: (invite: PeerInviteLinkEvent) => void): () => void
 }

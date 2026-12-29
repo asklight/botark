@@ -1,6 +1,6 @@
 # BotArk Privacy & Outbound Network Inventory
 
-Last verified against commit `1fdd65c40bb46a2d0ec5e5ccbbc5143618f39934` (`main`, v0.28.0); the **App update check** entry and local-store list were subsequently updated for the `autoCheckForUpdates` setting, the **Dispatch MCP — Cloudflare quick tunnel** entries were updated for explicit public-tunnel opt-in, and the **Platform connectivity probe** entry was added for the on-demand per-account RTT check.
+Last verified against commit `1fdd65c40bb46a2d0ec5e5ccbbc5143618f39934` (`main`, v0.28.0); the **App update check** entry and local-store list were subsequently updated for the `autoCheckForUpdates` setting, the **Dispatch MCP — Cloudflare quick tunnel** entries were updated for explicit public-tunnel opt-in, the **PeerSync** notes were updated for `botark://peer-invite` deep links, and the **Platform connectivity probe** entry was added for the on-demand per-account RTT check.
 
 This document lists every outbound network connection the BotArk desktop app (`src/main/**`, `src/adapters/**`, `src/renderer/**`) can make, when each one fires, what it sends, whether it is on by default, and how to turn it off. Every entry was verified against the source code; the grep commands at the end let you re-check any claim yourself.
 
@@ -208,6 +208,7 @@ Source: `src/main/mcp/hub.ts`, `src/renderer/src/services/mcpAutoStart.ts`.
 - Off until you start it or pair with a peer (`src/main/peersync/ipc.ts:104-140`).
 - Binds specific LAN/Tailscale interface addresses discovered on the host — never `0.0.0.0`, and never loopback outside tests (`src/main/peersync/hosts.ts:1-6`, `src/main/peersync/service.ts:375-376`), serving `/peer-sync/v1`.
 - Dials invited peers at `ws://<host>:<port>/peer-sync/v1` (`src/main/peersync/dial.ts:27`).
+- **`botark://peer-invite` deep links:** packaged builds register the `botark` URL scheme with the OS (macOS `Info.plist`, Windows `HKCU\Software\Classes\botark`, Linux `.desktop` + `xdg-mime`; unpackaged dev runs do not register) (`electron-builder.config.cjs`, `src/main/peersync/deepLink.ts`). When you click a `botark://peer-invite` link in a browser, chat app, or other program, the OS hands the full link — which contains the inviter's public keys, LAN/Tailscale endpoint hints, and a one-time pairing secret — to BotArk locally. BotArk validates it with the same rules as a pasted invite and only pre-fills the **Pair a desktop** dialog for your review; it never starts PeerSync, connects to the peer, or accepts an invite from a link, and never logs the link. Pairing still requires you to select **Listen** and **Pair**, and no messages are exchanged until you verify the 6-digit security code and both desktops select **Accept**. Malformed or unknown `botark://` links are ignored.
 - **Optional self-hosted relay:** disabled by default (`src/main/peersync/relay-config.ts:2,30`). Remote relays must use `wss://`; `ws://` is accepted only for loopback, LAN, or Tailscale hosts (`src/main/peersync/relay/url.ts:122`). The standalone relay (`npm run peer-sync-relay`) binds `127.0.0.1:38472` by default (`src/main/peersync/relay/cli.ts:34-35`).
 
 ### 8. Password vault

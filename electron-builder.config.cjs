@@ -73,6 +73,10 @@ module.exports = {
     {
       name: 'Today Connector OAuth Callback',
       schemes: ['today-connector']
+    },
+    {
+      name: 'BotArk',
+      schemes: ['botark']
     }
   ],
   mac: {

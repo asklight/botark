@@ -37,6 +37,13 @@ import { cancelAllDsBotRuns } from './dsbot/dsBotClient'
 import { autoStartMobileSyncServer, registerMobileSyncIpc, stopMobileSyncServer } from './mobileSync/mobileSyncIpc'
 import { defaultMobileSyncEnabledPath, readMobileSyncPrefs } from './mobileSync/mobileSyncPrefs'
 import { registerPeerSyncIpc, stopPeerSync } from './peersync/ipc'
+import {
+  createPeerInviteDeepLinkRouter,
+  isPeerInviteSchemeUrl,
+  registerPeerInviteDeepLinkIpc,
+  registerPeerInviteProtocol
+} from './peersync/deepLink'
+import { PEER_SYNC_CHANNELS } from '@shared/peerSync'
 import { registerTodayIpc } from './today/todayIpc'
 import { registerFoIpc } from './fo/foIpc'
 import { registerTranscriptExportIpc } from './transcriptExportIpc'
@@ -83,11 +90,33 @@ const decisionInboxRequests = createSettingsRequestQueue(() => {
   if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
   mainWindow.webContents.send(TRAY_OPEN_DECISION_INBOX_CHANNEL)
 })
+const peerInviteLinks = createPeerInviteDeepLinkRouter({
+  canActivate: () => readyForDeepLinks && !quitting,
+  onActivate: () => {
+    revealMainWindow()
+  },
+  send: (invite) => {
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return false
+    try {
+      mainWindow.webContents.send(PEER_SYNC_CHANNELS.inviteLink, invite)
+      return true
+    } catch {
+      return false
+    }
+  },
+  // Never log the URL itself: a peer invite carries the pairing secret.
+  onIgnored: (reason) => {
+    console.info(`[peersync] ignored ${reason} botark:// link`)
+  }
+})
 
 /** Restore the Dock icon (if hidden), recreate the window if needed, and bring it to the front. */
 function revealMainWindow(): BrowserWindow {
   startHiddenInTray = false
-  if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow()
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    mainWindow = createMainWindow()
+    peerInviteLinks.markWindowReady()
+  }
   const win = mainWindow
   const show = (): void => {
     if (win.isDestroyed()) return
@@ -172,11 +201,19 @@ function dispatchCueCallback(rawUrl: string): void {
   if (!quitting) revealMainWindow()
 }
 
-// macOS delivers `cuedev://oauth/desktop-callback?...` via `open-url` instead of `second-instance`.
+// macOS delivers `cuedev://oauth/desktop-callback?...` and `botark://peer-invite?...` via
+// `open-url` instead of `second-instance`. This can fire before `app.whenReady()`.
 app.on('open-url', (event, url) => {
-  if (!url.toLowerCase().startsWith('cuedev://')) return
-  event.preventDefault()
-  dispatchCueCallback(url)
+  if (typeof url !== 'string') return
+  if (url.toLowerCase().startsWith('cuedev://')) {
+    event.preventDefault()
+    dispatchCueCallback(url)
+    return
+  }
+  if (isPeerInviteSchemeUrl(url)) {
+    event.preventDefault()
+    peerInviteLinks.handleUrl(url)
+  }
 })
 
 const userDataResolution = resolveUserDataDir({
@@ -208,6 +245,8 @@ if (!gotLock) {
     if (quitting) return
     // A second launch always surfaces the existing window, even when hidden in the tray.
     const win = revealMainWindow()
+    // Windows/Linux deliver `botark://peer-invite?...` as an argv entry.
+    peerInviteLinks.handleArgv(argv)
     if (Array.isArray(argv) && argv.includes('--open-grok-login')) {
       void win.webContents
         .executeJavaScript("window.dispatchEvent(new CustomEvent('bothub:open-grok-login'))")
@@ -251,10 +290,12 @@ function createMainWindow(): BrowserWindow {
 
   settingsRequests.rendererUnavailable()
   decisionInboxRequests.rendererUnavailable()
+  peerInviteLinks.markWindowUnavailable()
   win.webContents.on('did-start-loading', () => {
     if (win.webContents.isLoadingMainFrame()) {
       settingsRequests.rendererUnavailable()
       decisionInboxRequests.rendererUnavailable()
+      peerInviteLinks.markRendererUnavailable()
       notifySchedulesRendererUnavailable()
       notifyOutboxRendererUnavailable()
     }
@@ -305,7 +346,10 @@ function createMainWindow(): BrowserWindow {
     }
   })
   win.on('closed', () => {
-    if (mainWindow === win) mainWindow = null
+    if (mainWindow === win) {
+      mainWindow = null
+      peerInviteLinks.markWindowUnavailable()
+    }
   })
 
   // Never open new Electron windows from the renderer; hand http(s) links to the OS.
@@ -321,6 +365,7 @@ function createMainWindow(): BrowserWindow {
   // Self-heal if Chromium's renderer process crashes or runs out of memory.
   win.webContents.on('render-process-gone', (_event, details) => {
     settingsRequests.rendererUnavailable()
+    peerInviteLinks.markRendererUnavailable()
     console.error('[bothub] renderer gone:', details.reason, 'exitCode=', details.exitCode)
     if (!quitting && !win.isDestroyed() && details.reason !== 'clean-exit') {
       setTimeout(() => {
@@ -426,6 +471,11 @@ app.whenReady().then(async () => {
   registerFoIpc(() => mainWindow)
   registerMobileSyncIpc()
   registerPeerSyncIpc()
+  registerPeerInviteDeepLinkIpc({
+    getWindow: () => mainWindow,
+    onRendererReady: () => peerInviteLinks.markRendererReady()
+  })
+  void registerPeerInviteProtocol()
   void autoStartMobileSyncServer()
   registerVaultIpc()
   registerWorkspaceIpc(() => mainWindow)
@@ -489,6 +539,12 @@ app.whenReady().then(async () => {
     const nextUrl = pendingCueCallbacks.shift()
     if (nextUrl) dispatchCueCallback(nextUrl)
   }
+  // A `botark://peer-invite` link may already be queued from macOS `open-url`, or arrive on argv
+  // (Windows/Linux cold start, or `electron . 'botark://…'` in dev). Either way, surface the window.
+  const hadPendingPeerInvite = peerInviteLinks.hasPending()
+  peerInviteLinks.markWindowReady()
+  const openedPeerInviteFromArgv = peerInviteLinks.handleArgv(process.argv)
+  if (hadPendingPeerInvite && !openedPeerInviteFromArgv) revealMainWindow()
   startAutoUpdater()
 
   app.on('activate', () => {

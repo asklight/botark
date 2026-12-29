@@ -140,7 +140,6 @@ export function DispatchMcpSettingsPanel() {
   const [teamDomainDraft, setTeamDomainDraft] = useState('')
   const [audienceDraft, setAudienceDraft] = useState('')
   const [accessDraftOpen, setAccessDraftOpen] = useState(false)
-  const [legacyNoticeDismissed, setLegacyNoticeDismissed] = useState(false)
   const mounted = useRef(false)
   const tunnelConfigHydrated = useRef(false)
 
@@ -495,7 +494,7 @@ export function DispatchMcpSettingsPanel() {
 
   const running = Boolean(state?.runtime.running)
   const tunnelMode = state?.config.tunnelMode ?? 'off'
-  const showLegacyTunnelNotice = Boolean(state?.config.legacyQuickTunnelNotice) && !legacyNoticeDismissed
+  const showLegacyTunnelNotice = Boolean(state?.config.legacyQuickTunnelNotice)
   const namedTunnel = state?.config.namedTunnel
   const tailscaleConfig = state?.config.tailscale
   const tailscaleStatus = state?.tailscaleStatus
@@ -824,8 +823,9 @@ export function DispatchMcpSettingsPanel() {
             <Button
               size="sm"
               variant="ghost"
+              disabled={busy}
               aria-label={tr('Dismiss')}
-              onClick={() => setLegacyNoticeDismissed(true)}
+              onClick={() => void runOp({ op: 'dismissLegacyTunnelNotice' })}
             >
               <X className="size-3.5" />
             </Button>
@@ -1070,7 +1070,7 @@ export function DispatchMcpSettingsPanel() {
           </div>
         )}
 
-        {(tunnelMode === 'quick' || tunnelMode === 'named' || (tunnelMode !== 'off' && accessEnabled)) && (
+        {(tunnelMode === 'quick' || tunnelMode === 'named' || accessEnabled) && (
           <div className="mt-4 border-t border-line/60 pt-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-start gap-2.5">
