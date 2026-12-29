@@ -1,5 +1,30 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { canFastPathCleanRoomReplyText, cleanRoomReplyText } from './model'
+
+/**
+ * Deterministic work counter for the linear-scan guards below (replaces
+ * wall-clock budgets, which flake under parallel Vitest workers).
+ */
+function measureCleanWork(input: string) {
+  const charCodeAtSpy = vi.spyOn(String.prototype, 'charCodeAt')
+  const sliceSpy = vi.spyOn(String.prototype, 'slice')
+  const indexOfSpy = vi.spyOn(String.prototype, 'indexOf')
+  try {
+    const cleaned = cleanRoomReplyText(input)
+    return {
+      cleaned,
+      charCodeAtCalls: charCodeAtSpy.mock.calls.length,
+      sliceCalls: sliceSpy.mock.calls.length,
+      backtickSearches: indexOfSpy.mock.calls.filter(
+        (call) => typeof call[0] === 'string' && call[0].includes('`')
+      ).length
+    }
+  } finally {
+    charCodeAtSpy.mockRestore()
+    sliceSpy.mockRestore()
+    indexOfSpy.mockRestore()
+  }
+}
 
 describe('cleanRoomReplyText', () => {
   it('strips event-ref and Elicitation tags from prose', () => {
@@ -62,34 +87,37 @@ describe('cleanRoomReplyText', () => {
       .toBe('Use `<event-ref />` literally.')
   })
 
-  it('cleans a large unclosed ElicitationsGroup tag in linear time (no ReDoS)', () => {
+  it('cleans a large unclosed ElicitationsGroup tag in one scan (no ReDoS)', () => {
     const input = '<ElicitationsGroup ' + 'message="x" '.repeat(20_000)
-    const start = performance.now()
-    const cleaned = cleanRoomReplyText(input)
-    const elapsed = performance.now() - start
-    // The previous regex implementation needed ~15 s for this input.
-    expect(elapsed).toBeLessThan(1000)
-    expect(cleaned).toBe(input.trim())
+    const small = measureCleanWork('<ElicitationsGroup ' + 'message="x" '.repeat(2_000))
+    const large = measureCleanWork(input)
+    // The previous regex implementation needed ~15 s for this input; the scanner
+    // touches each character O(1) times, independent of the unclosed tag's length.
+    expect(large.cleaned).toBe(input.trim())
+    expect(large.charCodeAtCalls).toBe(small.charCodeAtCalls)
+    expect(large.sliceCalls).toBe(small.sliceCalls)
   })
 
-  it('cleans repeated unclosed event-ref tags in linear time (no ReDoS)', () => {
+  it('cleans repeated unclosed event-ref tags in linear work (no ReDoS)', () => {
     const input = '<event-ref '.repeat(20_000)
-    const start = performance.now()
-    const cleaned = cleanRoomReplyText(input)
-    const elapsed = performance.now() - start
+    const small = measureCleanWork('<event-ref '.repeat(5_000))
+    const large = measureCleanWork(input)
     // The previous regex implementation needed ~9 s for this input.
-    expect(elapsed).toBeLessThan(1000)
-    expect(cleaned).toBe(input.trim())
+    expect(large.cleaned).toBe(input.trim())
+    expect(large.charCodeAtCalls).toBeLessThanOrEqual(2 * 20_000)
+    // 4x the input must cost ~4x the work, never ~16x (quadratic rescanning).
+    expect(large.charCodeAtCalls).toBeLessThanOrEqual(5 * small.charCodeAtCalls)
+    expect(large.sliceCalls).toBeLessThanOrEqual(5 * small.sliceCalls)
   })
 
   it('does not rescan for a closing group tag whose > is missing (no ReDoS)', () => {
     // Every opening group re-ran an unbounded indexOf('>') search when the
     // only closing tag lacked its '>': 248 KB of this took ~3.3 s.
     const input = '<ElicitationsGroup message="m">'.repeat(8_000) + '</elicitationsgroup'
-    const start = performance.now()
-    const cleaned = cleanRoomReplyText(input)
-    const elapsed = performance.now() - start
-    expect(elapsed).toBeLessThan(1000)
+    const { cleaned, charCodeAtCalls } = measureCleanWork(input)
+    // One failed closing-tag scan sets `groupCloseMissing`, so the remaining
+    // 7,999 groups never search again (a rescan per group is ~2,000x this bound).
+    expect(charCodeAtCalls).toBeLessThanOrEqual(4 * input.length)
     // The opening tags are dropped; the unclosed closing tag stays literal.
     expect(cleaned).toBe('</elicitationsgroup')
   })
@@ -102,16 +130,16 @@ describe('cleanRoomReplyText', () => {
     expect(cleanRoomReplyText(input)).toBe('</ElicitationsGroup\n\nAfterwards: a > b and c < d')
   })
 
-  it('cleans unmatched backtick runs of every length in linear time (no rescan)', () => {
+  it('cleans unmatched backtick runs of every length in one indexed pass (no rescan)', () => {
     // "`".repeat(r) + "x" for r = 1..K with no blank line: each distinct
     // run length used to rescan the whole remainder (O(N^1.5); ~2.2 s at
     // 1.28 MB). No run ever matches, so the text passes through unchanged.
     let input = ''
     for (let r = 1; r <= 1_000; r++) input += '`'.repeat(r) + 'x'
-    const start = performance.now()
-    const cleaned = cleanRoomReplyText(input)
-    const elapsed = performance.now() - start
-    expect(elapsed).toBeLessThan(1000)
+    const { cleaned, charCodeAtCalls, backtickSearches } = measureCleanWork(input)
+    // Paragraph runs are indexed once by length; closing runs are never searched via indexOf.
+    expect(backtickSearches).toBe(0)
+    expect(charCodeAtCalls).toBeLessThanOrEqual(2 * input.length)
     expect(cleaned).toBe(input)
   })
 
