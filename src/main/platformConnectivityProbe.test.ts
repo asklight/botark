@@ -306,6 +306,24 @@ describe('request hygiene and redirect safety', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('does not report a proxy-egress "Redirect was cancelled" error as a reachable 3xx', async () => {
+    // Only Electron's direct `net.fetch` produces this rejection for a real 3xx;
+    // on the proxy path (undici) the same message is a genuine failure.
+    loadAccountProxyUrl.mockResolvedValue('http://127.0.0.1:8080')
+    const fetchImpl = vi.fn<ConnectivityFetch>(async () => {
+      throw new Error('Redirect was cancelled')
+    })
+    const result = await probeAccountPlatformConnectivity('acc-proxy', 'meta-muse', {
+      fetchImpl,
+      now: clock(0, 30)
+    })
+    expect(result.ok).toBe(false)
+    expect(result.egress).toBe('proxy')
+    expect(result.reason).toBe('network')
+    expect(result.statusClass).toBeUndefined()
+    expect(result.rttMs).toBeUndefined()
+  })
+
   it('does not misclassify unrelated errors that merely mention redirects', async () => {
     loadAccountProxyUrl.mockResolvedValue(undefined)
     const fetchImpl = vi.fn<ConnectivityFetch>(async () => {

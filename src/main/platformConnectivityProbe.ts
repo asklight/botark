@@ -377,7 +377,9 @@ export async function probeAccountPlatformConnectivity(
       // Direct egress (`electron.net.fetch`) rejects a non-followed 3xx with
       // "Redirect was cancelled"; the platform edge still answered, so report a
       // reachable 3xx with the measured RTT. The redirect was never followed.
-      if (!timedOut && !callerAborted && isManualRedirectCancellation(err)) {
+      // Gated on direct egress: undici (proxy egress) resolves 3xx normally, so
+      // a proxied error carrying this message is a genuine failure, not a 3xx.
+      if (egress === 'direct' && !timedOut && !callerAborted && isManualRedirectCancellation(err)) {
         return {
           ok: true,
           platformId: resolvedPlatform,
