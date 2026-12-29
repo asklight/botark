@@ -97,7 +97,7 @@ function transcriptSnapshot(container: TestNode): Array<{ id: string; time: stri
       const time = allNodes(row).find((node) => node.attributes['data-message-time'] !== undefined)
       return {
         id: row.attributes['data-peer-message-id']!,
-        time: time?.attributes.datetime ?? '',
+        time: time?.attributes.dateTime ?? '',
         title: time?.attributes.title ?? '',
         text: row.textContent
       }
@@ -135,6 +135,8 @@ describe('PeerSync transcript row memoization', () => {
 
     const before = transcriptSnapshot(container)
     expect(before).toHaveLength(200)
+    expect(before[0]!.time).toBe(new Date(BASE_AT).toISOString())
+    expect(before.every((row) => row.time.endsWith('Z') && row.title !== '')).toBe(true)
     expect(fullSpy).toHaveBeenCalledTimes(200)
     expect(shortSpy).toHaveBeenCalledTimes(200)
 
@@ -170,6 +172,8 @@ describe('PeerSync transcript row memoization', () => {
 
     const before = transcriptSnapshot(container)
     expect(before).toHaveLength(200)
+    expect(before[0]!.time).toBe(new Date(BASE_AT).toISOString())
+    expect(before.every((row) => row.time.endsWith('Z') && row.title !== '')).toBe(true)
     expect(fullSpy).toHaveBeenCalledTimes(200)
     // Inbound rows show the member label (or the peer-id prefix when unlabeled).
     expect(container.textContent).toContain('Alice')

@@ -592,11 +592,8 @@ export class PeerFiles {
   }
 
   private serializeTranscript(peerId: string, messages: PeerTranscriptEntry[]): string {
-    if (this.duplicateTranscriptIds.has(peerId) || !Array.isArray(messages)) {
-      return JSON.stringify({ version: 1, peerId, messages }, null, 2)
-    }
+    if (!Array.isArray(messages)) return JSON.stringify({ version: 1, peerId, messages }, null, 2)
     const body = serializeTranscriptMessages(this.transcriptJson, peerId, messages)
-    if (body === null) return JSON.stringify({ version: 1, peerId, messages }, null, 2)
     return '{\n  "version": 1,\n  "peerId": ' + JSON.stringify(peerId) + ',\n  "messages": ' + body + '\n}'
   }
 
@@ -959,12 +956,29 @@ function serializeSeenFile(seenByPeer: ReadonlyMap<string, SeenWindow>): string 
   return '{\n  "version": 2,\n  "peers": {\n' + entries.join(',\n') + '\n  }\n}'
 }
 
+const CANONICAL_ROW_KEYS = new Set(['id', 'from', 'body', 'at', 'direction'])
+
+interface CachedTranscriptRow {
+  ref: PeerTranscriptEntry
+  /** Own enumerable keys in serialization order at snapshot time. */
+  keys: string[]
+  id: unknown
+  from: unknown
+  body: unknown
+  at: unknown
+  direction: unknown
+  /** Non-canonical own keys and their values at snapshot time; null when the row has only the five canonical keys. */
+  extras: Array<readonly [string, unknown]> | null
+  /** Cached 4-space-indented fragment, or null when the row must be re-serialized with its array index. */
+  fragment: string | null
+}
+
 interface CachedTranscriptJson {
   array: PeerTranscriptEntry[]
-  refs: PeerTranscriptEntry[]
-  fragments: string[]
+  rows: CachedTranscriptRow[]
   head: number
-  json: string
+  /** Joined array body, or null while a live row is non-canonical and must be serialized per flush. */
+  json: string | null
   depth: number
 }
 
@@ -978,76 +992,165 @@ function transcriptFragment(message: PeerTranscriptEntry): string | null {
 }
 
 /**
+ * Exact 4-space-indented fragment for one row at `index`, matching what
+ * `JSON.stringify(messages, null, 2)` emits (including the key `String(index)`
+ * handed to a custom `toJSON`). Used only for non-canonical rows.
+ */
+function serializeRowAt(row: unknown, index: number): string {
+  if (row === undefined || typeof row === 'function' || typeof row === 'symbol') return 'null'
+  const key = String(index)
+  const prefix = '{\n  ' + JSON.stringify(key) + ': '
+  const text = JSON.stringify({ [key]: row }, null, 2)
+  // A `toJSON` returning undefined/function/symbol is omitted in an object but becomes null in an array.
+  if (!text.startsWith(prefix) || !text.endsWith('\n}')) return 'null'
+  return text.slice(prefix.length, text.length - 2).replace(/\n/g, '\n  ')
+}
+
+function snapshotRow(ref: PeerTranscriptEntry): CachedTranscriptRow {
+  const fragment = transcriptFragment(ref)
+  if (fragment === null) {
+    return { ref, keys: [], id: undefined, from: undefined, body: undefined, at: undefined, direction: undefined, extras: null, fragment: null }
+  }
+  const keys = Object.keys(ref)
+  let extras: Array<readonly [string, unknown]> | null = null
+  const record = ref as unknown as Record<string, unknown>
+  for (const key of keys) {
+    if (!CANONICAL_ROW_KEYS.has(key)) (extras ??= []).push([key, record[key]])
+  }
+  return { ref, keys, id: ref.id, from: ref.from, body: ref.body, at: ref.at, direction: ref.direction, extras, fragment }
+}
+
+/** Field and key-order guard against a caller mutating a persisted row in place (e.g. via `transcript()`). */
+function rowUnchanged(row: CachedTranscriptRow): boolean {
+  const m = row.ref
+  if (
+    m.id !== row.id
+    || m.from !== row.from
+    || m.body !== row.body
+    || m.at !== row.at
+    || m.direction !== row.direction
+  ) return false
+  const proto: unknown = Object.getPrototypeOf(m)
+  if (proto !== Object.prototype && proto !== null) return false
+  let index = 0
+  for (const key in m) {
+    if (key !== row.keys[index]) return false
+    index += 1
+  }
+  if (index !== row.keys.length) return false
+  if (row.extras !== null) {
+    const record = m as unknown as Record<string, unknown>
+    for (let i = 0; i < row.extras.length; i += 1) {
+      const [key, value] = row.extras[i]!
+      if (!Object.is(record[key], value)) return false
+    }
+  }
+  return true
+}
+
+/**
  * `messages` array body of `JSON.stringify({ version: 1, peerId, messages }, null, 2)`.
  * Reuses cached row fragments so appending one DM does not re-serialize 2,000 rows.
- * Returns null for non-canonical rows so the caller can fall back to `JSON.stringify`.
+ * Mutated rows are refreshed and non-canonical rows are serialized individually,
+ * so neither disables caching for the rest of the transcript.
  */
 function serializeTranscriptMessages(
   cache: Map<string, CachedTranscriptJson>,
   peerId: string,
   messages: PeerTranscriptEntry[]
-): string | null {
+): string {
   const length = messages.length
   const cached = cache.get(peerId)
   if (!cached || cached.array !== messages) return rebuildTranscript(cache, peerId, messages)
-  const prevLength = cached.fragments.length - cached.head
+  const prevLength = cached.rows.length - cached.head
   const first = length > 0 ? messages[0] : undefined
   const last = length > 0 ? messages[length - 1] : undefined
-  if (
-    length === prevLength
-    && (length === 0 || (first === cached.refs[cached.head] && last === cached.refs[cached.fragments.length - 1]))
-  ) {
-    return cached.json
-  }
   const minLength = Math.min(prevLength, length)
   let removed = 0
-  while (removed < minLength && cached.refs[cached.head + removed] !== first) removed += 1
+  while (removed < minLength && cached.rows[cached.head + removed]!.ref !== first) removed += 1
   const kept = prevLength - removed
   const appended = length - kept
   const tailMatches = appended === 0
-    ? last === cached.refs[cached.fragments.length - 1]
-    : kept > 0 && messages[kept - 1] === cached.refs[cached.fragments.length - 1]
-  if (removed >= prevLength || appended < 0 || kept <= 0 || !tailMatches || cached.depth >= JSON_MAX_DEPTH) {
+    ? last === cached.rows[cached.rows.length - 1]?.ref
+    : kept > 0 && messages[kept - 1] === cached.rows[cached.rows.length - 1]!.ref
+  if ((prevLength > 0 && removed >= prevLength) || appended < 0 || (prevLength > 0 && !tailMatches)) {
     return rebuildTranscript(cache, peerId, messages)
   }
+  // Measure the evicted prefix before `rows` is advanced or compacted.
+  // A non-null `cached.json` guarantees every previously live row has a cached fragment.
   let cut = TRANSCRIPT_OPEN.length
-  for (let index = 0; index < removed; index += 1) {
-    cut += cached.fragments[cached.head + index]!.length + TRANSCRIPT_SEP.length
-  }
-  const middle = cached.json.slice(cut, cached.json.length - TRANSCRIPT_CLOSE.length)
-  const tail: string[] = new Array(appended)
-  for (let index = 0; index < appended; index += 1) {
-    const fragment = transcriptFragment(messages[kept + index]!)
-    if (fragment === null) return null
-    tail[index] = fragment
+  if (cached.json !== null) {
+    for (let index = 0; index < removed; index += 1) {
+      cut += cached.rows[cached.head + index]!.fragment!.length + TRANSCRIPT_SEP.length
+    }
   }
   for (let index = 0; index < appended; index += 1) {
-    cached.refs.push(messages[kept + index]!)
-    cached.fragments.push(tail[index]!)
+    cached.rows.push(snapshotRow(messages[kept + index]!))
   }
   cached.head += removed
-  cached.json = TRANSCRIPT_OPEN + middle + (appended > 0 ? TRANSCRIPT_SEP + tail.join(TRANSCRIPT_SEP) : '') + TRANSCRIPT_CLOSE
-  cached.depth += 1
   if (cached.head >= 1024) {
-    cached.refs = cached.refs.slice(cached.head)
-    cached.fragments = cached.fragments.slice(cached.head)
+    cached.rows = cached.rows.slice(cached.head)
     cached.head = 0
   }
-  return cached.json
+
+  let needsJoin = cached.json === null || cached.depth >= JSON_MAX_DEPTH || removed >= prevLength
+  let hasUncached = false
+  for (let index = cached.head; index < cached.rows.length; index += 1) {
+    const row = cached.rows[index]!
+    if (row.fragment === null) {
+      hasUncached = true
+      needsJoin = true
+      continue
+    }
+    if (!rowUnchanged(row)) {
+      const refreshed = snapshotRow(row.ref)
+      cached.rows[index] = refreshed
+      needsJoin = true
+      if (refreshed.fragment === null) hasUncached = true
+    }
+  }
+
+  if (!needsJoin && cached.json !== null) {
+    if (removed === 0 && appended === 0) return cached.json
+    const middle = cached.json.slice(cut, cached.json.length - TRANSCRIPT_CLOSE.length)
+    const tail: string[] = new Array(appended)
+    for (let index = 0; index < appended; index += 1) {
+      tail[index] = cached.rows[cached.rows.length - appended + index]!.fragment!
+    }
+    cached.json = TRANSCRIPT_OPEN + middle + (appended > 0 ? TRANSCRIPT_SEP + tail.join(TRANSCRIPT_SEP) : '') + TRANSCRIPT_CLOSE
+    cached.depth += 1
+    return cached.json
+  }
+
+  const fragments: string[] = new Array(length)
+  for (let index = 0; index < length; index += 1) {
+    const row = cached.rows[cached.head + index]!
+    fragments[index] = row.fragment ?? serializeRowAt(row.ref, index)
+  }
+  const joined = fragments.length === 0 ? '[]' : TRANSCRIPT_OPEN + fragments.join(TRANSCRIPT_SEP) + TRANSCRIPT_CLOSE
+  cached.json = hasUncached ? null : joined
+  cached.depth = 0
+  return joined
 }
 
 function rebuildTranscript(
   cache: Map<string, CachedTranscriptJson>,
   peerId: string,
   messages: PeerTranscriptEntry[]
-): string | null {
-  const fragments: string[] = new Array(messages.length)
-  for (let index = 0; index < messages.length; index += 1) {
-    const fragment = transcriptFragment(messages[index]!)
-    if (fragment === null) return null
-    fragments[index] = fragment
+): string {
+  const rows = messages.map(snapshotRow)
+  let hasUncached = false
+  const fragments: string[] = new Array(rows.length)
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index]!
+    if (row.fragment === null) {
+      hasUncached = true
+      fragments[index] = serializeRowAt(row.ref, index)
+    } else {
+      fragments[index] = row.fragment
+    }
   }
   const json = fragments.length === 0 ? '[]' : TRANSCRIPT_OPEN + fragments.join(TRANSCRIPT_SEP) + TRANSCRIPT_CLOSE
-  cache.set(peerId, { array: messages, refs: messages.slice(), fragments, head: 0, json, depth: 0 })
+  cache.set(peerId, { array: messages, rows, head: 0, json: hasUncached ? null : json, depth: 0 })
   return json
 }

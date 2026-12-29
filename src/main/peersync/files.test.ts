@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PeerTranscriptEntry } from '@shared/peerSync'
 import { PeerFiles } from './files'
 import { OUTBOX_PER_PEER } from './limits'
@@ -216,30 +216,89 @@ describe('PeerFiles incremental persistence', () => {
     expect(onDisk.messages.at(-1)?.id).toBe('push_2')
   })
 
-  it('falls back to JSON.stringify for non-canonical transcript rows and stays byte-identical', () => {
+  it('persists in-place edits to a live transcript row across append, flush, and reopen', () => {
     const dir = tempDir()
     const files = new PeerFiles(dir, { flushDelayMs: 60_000 })
-    const plain = entry('plain_1', PEER_B, 'in', 1)
-    expect(files.appendTranscript(PEER_B, plain)).toBe(true)
+    for (let i = 0; i < 5; i++) {
+      expect(files.appendTranscript(PEER_A, entry(`row_${i}`, PEER_A, i % 2 === 0 ? 'in' : 'out', i + 1))).toBe(true)
+    }
     files.flush()
 
-    const withToJson = Object.assign(entry('custom_1', PEER_B, 'in', 2), {
-      toJSON() {
-        return { id: 'custom_1', custom: true }
+    // `transcript()` hands out live row references; editing one in place must reach disk.
+    const live = files.transcript(PEER_A)
+    const edited = live.find((message) => message.id === 'row_2')!
+    edited.body = 'edited in place'
+    edited.at = 999
+    const first = live.find((message) => message.id === 'row_0')!
+    ;(first as unknown as Record<string, unknown>).tag = 'added-later'
+
+    expect(files.appendTranscript(PEER_A, entry('row_5', PEER_A, 'in', 6))).toBe(true)
+    files.flush()
+
+    const expected = [0, 1, 2, 3, 4].map((i) => {
+      const row = entry(`row_${i}`, PEER_A, i % 2 === 0 ? 'in' : 'out', i + 1)
+      if (i === 2) return { ...row, body: 'edited in place', at: 999 }
+      if (i === 0) return Object.assign(row, { tag: 'added-later' })
+      return row
+    })
+    expected.push(entry('row_5', PEER_A, 'in', 6))
+    expect(readFileSync(join(dir, 'transcripts', `${PEER_A}.json`), 'utf8')).toBe(
+      JSON.stringify({ version: 1, peerId: PEER_A, messages: expected }, null, 2)
+    )
+
+    const reopened = new PeerFiles(dir, { flushDelayMs: 60_000 })
+    const rows = reopened.transcript(PEER_A)
+    expect(rows.find((message) => message.id === 'row_2')).toMatchObject({ body: 'edited in place', at: 999 })
+    // readTranscript normalizes loaded rows to the five canonical fields, so check the extra key on disk.
+    const parsed = JSON.parse(readFileSync(join(dir, 'transcripts', `${PEER_A}.json`), 'utf8')) as { messages: Array<Record<string, unknown>> }
+    expect(parsed.messages.find((message) => message.id === 'row_0')).toMatchObject({ tag: 'added-later' })
+
+    // A further append after the edit stays byte-identical (the refreshed fragment is reused).
+    expect(files.appendTranscript(PEER_A, entry('row_6', PEER_A, 'out', 7))).toBe(true)
+    files.flush()
+    expect(readFileSync(join(dir, 'transcripts', `${PEER_A}.json`), 'utf8')).toBe(
+      JSON.stringify({ version: 1, peerId: PEER_A, messages: [...expected, entry('row_6', PEER_A, 'out', 7)] }, null, 2)
+    )
+  })
+
+  it('keeps canonical rows cached when one row is non-canonical and stays byte-identical', () => {
+    const dir = tempDir()
+    const files = new PeerFiles(dir, { flushDelayMs: 60_000 })
+    const seeded = Array.from({ length: 40 }, (_, i) => entry(`plain_${i}`, PEER_B, 'in', i + 1))
+    for (const row of seeded) expect(files.appendTranscript(PEER_B, row)).toBe(true)
+    files.flush()
+
+    // A `toJSON` row receives its array index as the key, exactly like JSON.stringify(messages).
+    const withToJson = Object.assign(entry('custom_1', PEER_B, 'in', 100), {
+      toJSON(key: string) {
+        return { id: 'custom_1', key }
       }
     })
     expect(files.appendTranscript(PEER_B, withToJson)).toBe(true)
     files.flush()
     expect(readFileSync(join(dir, 'transcripts', `${PEER_B}.json`), 'utf8')).toBe(
-      JSON.stringify({ version: 1, peerId: PEER_B, messages: [plain, withToJson] }, null, 2)
+      JSON.stringify({ version: 1, peerId: PEER_B, messages: [...seeded, withToJson] }, null, 2)
     )
 
-    // Once canonical rows follow, incremental caching resumes and stays byte-identical.
-    const tail = entry('plain_2', PEER_B, 'out', 3)
+    // Appending another canonical row must not re-serialize the 40 already-cached rows.
+    const stringifySpy = vi.spyOn(JSON, 'stringify')
+    const tail = entry('plain_tail', PEER_B, 'out', 101)
     expect(files.appendTranscript(PEER_B, tail)).toBe(true)
     files.flush()
+    const reserialized = seeded.filter((row) => stringifySpy.mock.calls.some(([value]) => value === row))
+    stringifySpy.mockRestore()
+    expect(reserialized).toEqual([])
+
     expect(readFileSync(join(dir, 'transcripts', `${PEER_B}.json`), 'utf8')).toBe(
-      JSON.stringify({ version: 1, peerId: PEER_B, messages: [plain, withToJson, tail] }, null, 2)
+      JSON.stringify({ version: 1, peerId: PEER_B, messages: [...seeded, withToJson, tail] }, null, 2)
+    )
+
+    // A `toJSON` returning undefined serializes as null inside the array, matching JSON.stringify.
+    const undefinedRow = Object.assign(entry('custom_2', PEER_B, 'in', 102), { toJSON: () => undefined })
+    expect(files.appendTranscript(PEER_B, undefinedRow)).toBe(true)
+    files.flush()
+    expect(readFileSync(join(dir, 'transcripts', `${PEER_B}.json`), 'utf8')).toBe(
+      JSON.stringify({ version: 1, peerId: PEER_B, messages: [...seeded, withToJson, tail, undefinedRow] }, null, 2)
     )
   })
 
